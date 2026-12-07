@@ -6,3 +6,8 @@ cand2_shaping_ppo	0c49b3766168d470	runs/cand2_shaping_ppo/init.pt:655a0c3087e2	r
 cand3_fast_entity	1c3d7f5267e93ad9	runs/cand3_fast_entity/init.pt:f64c13bb4217	runs/cand3_fast_entity/final.pt:573989e63018	101	374	1531904	42577	93.65	1.87	0.9648	0.5898	+0.1172	[+0.0568,+0.1776]	0.0000	keep
 cand4_entity_tuned	aa8242d5b2287744	runs/cand4_entity_tuned/init.pt:f64c13bb4217	runs/cand4_entity_tuned/final.pt:a0d2766dff98	101	527	2158592	13376	94.11	6.33	0.0801	0.2051	-0.3848	[-0.4474,-0.3222]	0.5156	revert
 cand5_entity_resid	d6e31912146cf755	runs/cand5_entity_resid/init.pt:65ebc28982c1	runs/cand5_entity_resid/final.pt:333a8997094a	101	272	1114112	9590	95.18	5.52	0.1016	0.2012	-0.3887	[-0.4514,-0.3259]	0.5332	revert
+r2_t1_anneal_240s	7232111f412054de	runs/r2_t1_anneal_240s/init.pt:d74530e221cd	runs/r2_t1_anneal_240s/final.pt:d125d4fdb77c	101	1221	5001216	161129	240.80	1.97	0.9922	0.7285	+0.1387	[+0.0803,+0.1970]	0.0000	keep
+r2_t2_gem_heads	587022805cb986af	runs/r2_t2_gem_heads/init.pt:df982028ff10	runs/r2_t2_gem_heads/final.pt:61584e917c9d	101	1112	4554752	143459	242.68	2.27	0.9980	0.9209	+0.1924	[+0.1471,+0.2377]	0.0020	keep
+r2_t3_ent_anneal	f42bb4991f7229ca	runs/r2_t3_ent_anneal/init.pt:df982028ff10	runs/r2_t3_ent_anneal/final.pt:11c2545f39b8	101	611	5005312	156893	226.67	1.87	0.9961	0.8613	-0.0596	[-0.0975,-0.0217]	0.0000	revert
+r2_t4_noble_self_attn	b6658cf898728276	runs/r2_t4_noble_self_attn/init.pt:c0e4d74afc20	runs/r2_t4_noble_self_attn/final.pt:45606b74be46	101	784	3211264	101128	242.81	1.97	1.0000	0.9238	+0.0029	[-0.0271,+0.0329]	0.0000	revert
+r2_final_600s	da5ab5be2febb995	runs/r2_final_600s/init.pt:df982028ff10	runs/r2_final_600s/final.pt:a3e32c113cdf	101	2712	11108352	353825	603.01	1.77	0.9980	0.9746	+0.0537	[+0.0249,+0.0825]	0.0000	keep
