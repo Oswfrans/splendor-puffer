@@ -32,6 +32,8 @@ static PyObject* py_puct_begin(PyObject* self, PyObject* args);
 static PyObject* py_puct_select_leaves(PyObject* self, PyObject* args);
 static PyObject* py_puct_backup(PyObject* self, PyObject* args);
 static PyObject* py_puct_best_actions(PyObject* self, PyObject* args);
+static PyObject* py_puct_root_policy(PyObject* self, PyObject* args);
+static PyObject* py_puct_root_values(PyObject* self, PyObject* args);
 static PyObject* py_puct_destroy(PyObject* self, PyObject* args);
 
 #define MY_METHODS \
@@ -61,6 +63,8 @@ static PyObject* py_puct_destroy(PyObject* self, PyObject* args);
     {"puct_select_leaves", py_puct_select_leaves, METH_VARARGS, "Run 1 PUCT selection pass per active lane and write leaf obs"}, \
     {"puct_backup", py_puct_backup, METH_VARARGS, "Populate leaf priors and backpropagate neural values"}, \
     {"puct_best_actions", py_puct_best_actions, METH_VARARGS, "Write highest-visit legal root actions"}, \
+    {"puct_root_policy", py_puct_root_policy, METH_VARARGS, "Write normalized 67-dim root visit distribution per active lane"}, \
+    {"puct_root_values", py_puct_root_values, METH_VARARGS, "Write root mean Q value and optional visit count per lane"}, \
     {"puct_destroy", py_puct_destroy, METH_VARARGS, "Free batched PUCT trees"}
 
 #include "env_binding.h"
@@ -1576,6 +1580,92 @@ static PyObject* py_puct_best_actions(PyObject* self, PyObject* args) {
         if (batch->lanes[i].active) {
             act_data[i] = (int32_t)splendor_puct_lane_best_action(&batch->lanes[i]);
         }
+    }
+    Py_RETURN_NONE;
+}
+
+static PyObject* py_puct_root_policy(PyObject* self, PyObject* args) {
+    (void)self;
+    unsigned long long puct_u = 0;
+    PyObject* pol_obj = NULL;
+    float temperature = 1.0f;
+    if (!PyArg_ParseTuple(args, "KO|f", &puct_u, &pol_obj, &temperature)) return NULL;
+
+    SplendorPuctBatch* batch = (SplendorPuctBatch*)(uintptr_t)puct_u;
+    if (!batch) {
+        PyErr_SetString(PyExc_ValueError, "Invalid puct handle");
+        return NULL;
+    }
+    if (!isfinite(temperature) || temperature < 0.0f) {
+        PyErr_SetString(PyExc_ValueError, "temperature must be finite and >= 0");
+        return NULL;
+    }
+    if (!PyArray_Check(pol_obj)) {
+        PyErr_SetString(PyExc_TypeError, "policy_out must be a NumPy array");
+        return NULL;
+    }
+    PyArrayObject* pol_arr = (PyArrayObject*)pol_obj;
+    if (!PyArray_ISCONTIGUOUS(pol_arr) || PyArray_TYPE(pol_arr) != NPY_FLOAT32 ||
+        PyArray_NDIM(pol_arr) != 2 || PyArray_DIM(pol_arr, 0) != batch->num_envs ||
+        PyArray_DIM(pol_arr, 1) != SPLENDOR_NUM_ACTIONS) {
+        PyErr_SetString(PyExc_ValueError, "policy_out must be contiguous float32 of shape (num_envs, 67)");
+        return NULL;
+    }
+
+    float* pol_data = (float*)PyArray_DATA(pol_arr);
+    for (int i = 0; i < batch->num_envs; i++) {
+        splendor_puct_lane_root_policy(
+            &batch->lanes[i],
+            pol_data + (size_t)i * SPLENDOR_NUM_ACTIONS,
+            temperature
+        );
+    }
+    Py_RETURN_NONE;
+}
+
+static PyObject* py_puct_root_values(PyObject* self, PyObject* args) {
+    (void)self;
+    unsigned long long puct_u = 0;
+    PyObject* val_obj = NULL;
+    PyObject* vis_obj = Py_None;
+    if (!PyArg_ParseTuple(args, "KO|O", &puct_u, &val_obj, &vis_obj)) return NULL;
+
+    SplendorPuctBatch* batch = (SplendorPuctBatch*)(uintptr_t)puct_u;
+    if (!batch) {
+        PyErr_SetString(PyExc_ValueError, "Invalid puct handle");
+        return NULL;
+    }
+    if (!PyArray_Check(val_obj)) {
+        PyErr_SetString(PyExc_TypeError, "values_out must be a NumPy array");
+        return NULL;
+    }
+    PyArrayObject* val_arr = (PyArrayObject*)val_obj;
+    if (!PyArray_ISCONTIGUOUS(val_arr) || PyArray_TYPE(val_arr) != NPY_FLOAT32 ||
+        PyArray_NDIM(val_arr) != 1 || PyArray_DIM(val_arr, 0) != batch->num_envs) {
+        PyErr_SetString(PyExc_ValueError, "values_out must be contiguous float32 of shape (num_envs,)");
+        return NULL;
+    }
+
+    int32_t* vis_data = NULL;
+    if (vis_obj != Py_None) {
+        if (!PyArray_Check(vis_obj)) {
+            PyErr_SetString(PyExc_TypeError, "visits_out must be a NumPy array or None");
+            return NULL;
+        }
+        PyArrayObject* vis_arr = (PyArrayObject*)vis_obj;
+        if (!PyArray_ISCONTIGUOUS(vis_arr) || PyArray_TYPE(vis_arr) != NPY_INT32 ||
+            PyArray_NDIM(vis_arr) != 1 || PyArray_DIM(vis_arr, 0) != batch->num_envs) {
+            PyErr_SetString(PyExc_ValueError, "visits_out must be contiguous int32 of shape (num_envs,)");
+            return NULL;
+        }
+        vis_data = (int32_t*)PyArray_DATA(vis_arr);
+    }
+
+    float* val_data = (float*)PyArray_DATA(val_arr);
+    for (int i = 0; i < batch->num_envs; i++) {
+        int32_t v = 0;
+        splendor_puct_lane_root_value(&batch->lanes[i], &val_data[i], &v);
+        if (vis_data) vis_data[i] = v;
     }
     Py_RETURN_NONE;
 }

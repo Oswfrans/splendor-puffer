@@ -169,10 +169,139 @@ def test_neural_puct_mirror_symmetry() -> None:
     )
 
 
+def test_puct_root_policy_and_values() -> None:
+    """Verify puct_root_policy & puct_root_values (sum==1, 0 on illegal, temp=0==best_action, 1-legal fast path)."""
+    torch.set_num_threads(8)
+    policy, _ = load_wrapped_policy(R3_CKPT, obs_dim=320, device="cpu")
+    B = 8
+    sims = 32
+    env = SplendorEnv(num_envs=B, opponent="external", seat_mode="balanced", auto_reset=False, seed=13)
+    env.reset_deals([200 + i for i in range(B)], [i % 2 for i in range(B)])
+
+    # Make lane 1 a forced 1-legal-action DISCARD (only color 0 > 0 -> action 60)
+    st1 = env.get_state(1)
+    st1["players"][1]["gems"] = [11, 0, 0, 0, 0, 0]
+    st1["bank"] = [0, 4, 4, 4, 4, 5]
+    st1["current_player"] = 1
+    st1["phase"] = 1
+    env.set_state(st1, 1)
+
+    # Active lanes: 0..6 active, lane 7 inactive
+    active = np.array([1, 1, 1, 1, 1, 1, 1, 0], dtype=np.uint8)
+    seeds = np.array([100 + i for i in range(B)], dtype=np.uint64)
+
+    with NeuralPUCTAgent(policy=policy, num_envs=B, max_sims=sims, c_puct=1.5, device="cpu") as agent:
+        best_acts = agent.select_actions(env, active, sims=sims, seeds_u64=seeds)
+        puct_h = agent._puct_h
+
+        for temp in (1.0, 0.2, 0.0):
+            pi = np.zeros((B, 67), dtype=np.float32)
+            binding.puct_root_policy(puct_h, pi, float(temp))
+            assert np.all(np.isfinite(pi)), f"Non-finite pi at temp={temp}"
+            assert np.all(pi[7] == 0.0), f"Inactive lane 7 must be all 0 at temp={temp}"
+
+            for i in range(7):
+                mask = env.observations[i, -67:] > 0.5
+                assert abs(float(pi[i].sum()) - 1.0) <= 1e-5, f"Lane {i} temp={temp}: sum={pi[i].sum()}"
+                assert np.all(pi[i, ~mask] == 0.0), f"Lane {i} temp={temp}: non-zero illegal mass!"
+                if temp <= 1e-4:
+                    assert pi[i, best_acts[i]] == 1.0, f"Lane {i}: temp=0 mismatch vs puct_best_actions!"
+                    assert int(np.sum(pi[i] > 0.0)) == 1
+                if i == 1:
+                    # Forced 1-legal-action discard (action 60)
+                    assert pi[1, 60] == 1.0 and int(np.sum(pi[1] > 0.0)) == 1
+
+        q_out = np.zeros(B, dtype=np.float32)
+        v_out = np.zeros(B, dtype=np.int32)
+        binding.puct_root_values(puct_h, q_out, v_out)
+        assert np.all(np.isfinite(q_out))
+        assert np.all((q_out >= -1.0001) & (q_out <= 1.0001)), f"q_out out of [-1, 1]: {q_out}"
+        assert v_out[7] == 0, f"Inactive lane 7 visits={v_out[7]} != 0"
+        assert v_out[1] == 0, f"1-legal-action fast-path lane 1 visits={v_out[1]} != 0"
+        for i in (0, 2, 3, 4, 5, 6):
+            assert v_out[i] > 0, f"Normal active lane {i} must have visits > 0, got {v_out[i]}"
+
+    env.close()
+    print("[PASS] NeuralPUCT Gate 4: puct_root_policy (temp=1.0/0.2/0.0, 0 illegal, 1-legal fast path) & puct_root_values verified.")
+
+
+def test_train_exit_smoke() -> None:
+    """Verify train_exit.py mini smoke test: finite losses, weight change, 0 illegal mass, snapshot reload, disjoint seeds."""
+    import tempfile
+    import train_exit
+    from wrapper import state_dict_sha256
+
+    torch.set_num_threads(8)
+    assert train_exit.TRAIN_SEED_BASE >= 50_000_000, "TRAIN_SEED_BASE must be strictly disjoint from dev & holdout!"
+
+    data = train_exit.generate_puct_games(
+        ckpt_path=R3_CKPT,
+        num_games=16,
+        puct_sims=16,
+        c_puct=1.5,
+        batch_size=16,
+        gen_seed=train_exit.TRAIN_SEED_BASE + 999,
+        device="cpu",
+    )
+    obs = data["obs"]
+    pi = data["pi"]
+    z = data["z"]
+    q = data["q"]
+    q_valid = data["q_valid"]
+
+    assert obs.shape[0] > 200 and obs.shape[1] == 320
+    assert pi.shape == (obs.shape[0], 67)
+    assert np.all(np.isfinite(pi)) and np.all(np.isfinite(z)) and np.all(np.isfinite(q))
+    legal = obs[:, -67:] > 0.5
+    assert np.all(pi[~legal] == 0.0), "Illegal probability mass found in generated pi_puct!"
+    assert np.all(np.abs(pi.sum(axis=1) - 1.0) <= 1e-4), "pi_puct rows do not sum to 1.0!"
+    assert np.all(np.isin(z, [-1.0, 0.0, 1.0])), f"Unexpected z_outcome values: {np.unique(z)}"
+    assert np.any(z == 1.0) and np.any(z == -1.0), "Expected both +1 and -1 acting-player outcomes!"
+    assert np.all((q >= -1.0001) & (q <= 1.0001)) and np.any(q_valid == 1)
+
+    before_pol, _ = load_wrapped_policy(R3_CKPT, obs_dim=320, device="cpu")
+    sha_before = state_dict_sha256(before_pol)
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        out_ckpt = Path(tmpdir) / "smoke_exit.pt"
+        metrics = train_exit.distill_network(
+            init_ckpt=R3_CKPT,
+            policy_file=None,
+            buffer=data,
+            out_ckpt=out_ckpt,
+            gen=1,
+            seed=42,
+            epochs=2,
+            batch_size=256,
+            lr=3e-4,
+            device="cpu",
+        )
+        assert np.isfinite(metrics["policy_loss"]) and np.isfinite(metrics["value_loss"])
+        assert out_ckpt.exists()
+        raw_ckpt = torch.load(out_ckpt, map_location="cpu", weights_only=False)
+        assert isinstance(raw_ckpt, dict) and isinstance(raw_ckpt.get("policy_source"), str) and len(raw_ckpt["policy_source"]) > 100
+        reloaded, loaded_sha = load_wrapped_policy(out_ckpt, obs_dim=320, device="cpu")
+        sha_after = state_dict_sha256(reloaded)
+        assert sha_after != sha_before, "Distillation did not change policy weights!"
+        assert loaded_sha == sha_after
+        # Verify reloaded policy runs finite masked forward pass
+        with torch.no_grad():
+            logits, vals = reloaded.forward_eval(torch.as_tensor(obs[:16], dtype=torch.float32))
+            assert torch.isfinite(logits).all() and torch.isfinite(vals).all()
+
+    print(
+        f"[PASS] NeuralPUCT Gate 5: train_exit.py smoke test verified "
+        f"(n_pos={obs.shape[0]}, pl={metrics['policy_loss']:.4f}, vl={metrics['value_loss']:.4f}, "
+        f"sha {sha_before[:8]}->{sha_after[:8]}, 0 illegal mass, snapshot reload OK)."
+    )
+
+
 def main() -> None:
     test_neural_puct_hidden_card_swap_invariance(num_positions=64, sims=32)
     test_neural_puct_rng_isolation()
     test_neural_puct_mirror_symmetry()
+    test_puct_root_policy_and_values()
+    test_train_exit_smoke()
     print("\n=== ALL NEURAL PUCT VERIFICATION GATES PASSED ===")
 
 

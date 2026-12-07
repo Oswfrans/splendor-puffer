@@ -1564,6 +1564,83 @@ static int splendor_puct_lane_best_action(const SplendorPuctLane* lane) {
     return best_a;
 }
 
+static void splendor_puct_lane_root_policy(
+    const SplendorPuctLane* lane,
+    float* policy_out,
+    float temperature
+) {
+    memset(policy_out, 0, SPLENDOR_NUM_ACTIONS * sizeof(float));
+    if (!lane->active) return;
+
+    if (lane->single_legal || lane->num_nodes == 0 || temperature <= 1e-4f) {
+        int best_a = splendor_puct_lane_best_action(lane);
+        policy_out[best_a] = 1.0f;
+        return;
+    }
+
+    const SplendorMctsNode* root = &lane->nodes[0];
+    int32_t max_v = 0;
+    for (int a = 0; a < SPLENDOR_NUM_ACTIONS; a++) {
+        if (!lane->root_legal[a]) continue;
+        int16_t cidx = root->children[a];
+        if (cidx >= 0 && lane->nodes[cidx].visits > max_v) {
+            max_v = lane->nodes[cidx].visits;
+        }
+    }
+    if (max_v <= 0) {
+        int best_a = splendor_puct_lane_best_action(lane);
+        policy_out[best_a] = 1.0f;
+        return;
+    }
+
+    double inv_t = 1.0 / (double)temperature;
+    double weights[SPLENDOR_NUM_ACTIONS];
+    double sum_w = 0.0;
+    for (int a = 0; a < SPLENDOR_NUM_ACTIONS; a++) {
+        weights[a] = 0.0;
+        if (!lane->root_legal[a]) continue;
+        int16_t cidx = root->children[a];
+        int32_t v = (cidx >= 0) ? lane->nodes[cidx].visits : 0;
+        if (v > 0) {
+            double w = pow((double)v / (double)max_v, inv_t);
+            if (!isfinite(w) || w < 0.0) w = 0.0;
+            weights[a] = w;
+            sum_w += w;
+        }
+    }
+
+    if (sum_w > 0.0) {
+        double inv_sum = 1.0 / sum_w;
+        for (int a = 0; a < SPLENDOR_NUM_ACTIONS; a++) {
+            if (lane->root_legal[a] && weights[a] > 0.0) {
+                policy_out[a] = (float)(weights[a] * inv_sum);
+            }
+        }
+    } else {
+        int best_a = splendor_puct_lane_best_action(lane);
+        policy_out[best_a] = 1.0f;
+    }
+}
+
+static void splendor_puct_lane_root_value(
+    const SplendorPuctLane* lane,
+    float* q_out,
+    int32_t* visits_out
+) {
+    if (!lane->active || lane->single_legal || lane->num_nodes == 0 || lane->nodes[0].visits <= 0) {
+        *q_out = 0.0f;
+        *visits_out = 0;
+        return;
+    }
+    int32_t v = lane->nodes[0].visits;
+    float q = lane->nodes[0].value_sum / (float)v;
+    if (!isfinite(q)) q = 0.0f;
+    if (q > 1.0f) q = 1.0f;
+    if (q < -1.0f) q = -1.0f;
+    *q_out = q;
+    *visits_out = v;
+}
+
 static void splendor_finalize_episode(Splendor* env) {
     int s = env->learner_seat;
     int o = 1 - s;
