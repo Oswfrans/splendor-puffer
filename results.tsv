@@ -1,0 +1,8 @@
+trial_id	git_diff_hash	init_ckpt	end_ckpt	seed	updates	learner_decisions	completed_games	train_sec	eval_sec	wr_random	wr_greedy	paired_delta_vs_base	ci_95	cap_rate	status
+base_s1	14fc1eaa784515ee	runs/base_s1/init.pt:655a0c3087e2	runs/base_s1/final.pt:c9f6e0db4c0b	101	1435	5877760	29973	92.73	2.27	0.0947	0.2510	NA	NA	0.5898	baseline
+base_s2	14fc1eaa784515ee	runs/base_s2/init.pt:c56e4b747dfc	runs/base_s2/final.pt:737fbdf076d0	202	1408	5767168	33668	93.81	2.17	0.1270	0.2266	-0.0244	[-0.0811,+0.0323]	0.5488	revert
+cand1_entity	b0dbc59d9ae67055	runs/cand1_entity/init.pt:8d78324d8032	runs/cand1_entity/final.pt:210104c15991	101	461	1888256	15117	93.61	5.02	0.1611	0.2812	+0.0303	[-0.0346,+0.0952]	0.6699	revert
+cand2_shaping_ppo	0c49b3766168d470	runs/cand2_shaping_ppo/init.pt:655a0c3087e2	runs/cand2_shaping_ppo/final.pt:f232c63a6523	101	924	3784704	111302	92.74	1.52	0.9785	0.4727	+0.2217	[+0.1607,+0.2826]	0.0000	keep
+cand3_fast_entity	1c3d7f5267e93ad9	runs/cand3_fast_entity/init.pt:f64c13bb4217	runs/cand3_fast_entity/final.pt:573989e63018	101	374	1531904	42577	93.65	1.87	0.9648	0.5898	+0.1172	[+0.0568,+0.1776]	0.0000	keep
+cand4_entity_tuned	aa8242d5b2287744	runs/cand4_entity_tuned/init.pt:f64c13bb4217	runs/cand4_entity_tuned/final.pt:a0d2766dff98	101	527	2158592	13376	94.11	6.33	0.0801	0.2051	-0.3848	[-0.4474,-0.3222]	0.5156	revert
+cand5_entity_resid	d6e31912146cf755	runs/cand5_entity_resid/init.pt:65ebc28982c1	runs/cand5_entity_resid/final.pt:333a8997094a	101	272	1114112	9590	95.18	5.52	0.1016	0.2012	-0.3887	[-0.4514,-0.3259]	0.5332	revert
