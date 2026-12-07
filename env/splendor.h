@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <math.h>
 #include "splendor_cards.h"
 
 /* Splendor-Standard-Lite (2-player) pure C99 engine for PufferLib Ocean.
@@ -40,6 +41,11 @@
 
 #define SPLENDOR_OPP_RANDOM 0
 #define SPLENDOR_OPP_GREEDY 1
+#define SPLENDOR_OPP_MCTS 2
+
+#define SPLENDOR_DEFAULT_MCTS_SIMS 64
+#define SPLENDOR_MCTS_MAX_NODES 192
+#define SPLENDOR_MCTS_ROLLOUT_PLIES 8
 
 #define SPLENDOR_SEAT_BALANCED 0
 #define SPLENDOR_SEAT_0 1
@@ -138,10 +144,12 @@ typedef struct {
     int seat_mode;
     int auto_reset;
     int fixed_seat;
+    int mcts_sims;
 
     /* Deterministic per-env PRNG state */
     uint64_t master_rng;
     uint64_t bot_rng;
+    uint64_t mcts_rng;
     uint64_t deal_seed;
 
     /* Game state */
@@ -221,10 +229,15 @@ static void splendor_compute_legal_mask(Splendor* env) {
     const SplendorPlayer* p = &env->players[env->current_player];
 
     if (env->phase == SPLENDOR_PHASE_DISCARD) {
+        int any_disc = 0;
         for (int c = 0; c < 6; c++) {
             if (p->gems[c] > 0) {
                 env->legal_mask[60 + c] = 1;
+                any_disc = 1;
             }
+        }
+        if (!any_disc) {
+            env->legal_mask[66] = 1;
         }
         return;
     }
@@ -461,7 +474,9 @@ static void splendor_pay_and_buy(Splendor* env, SplendorPlayer* p, int card_id) 
             env->bank[SPLENDOR_GOLD] += (int8_t)gold_used;
         }
     }
-    p->purchased[p->num_purchased++] = (int8_t)card_id;
+    if (p->num_purchased < SPLENDOR_NUM_CARDS) {
+        p->purchased[p->num_purchased++] = (int8_t)card_id;
+    }
     p->bonuses[card->color] += 1;
     p->points += (int8_t)card->points;
 }
@@ -576,7 +591,9 @@ static void splendor_apply_action(Splendor* env, int action) {
         }
         if (ok) {
             p->points += (int8_t)nb->points;
-            p->nobles_claimed[p->num_nobles++] = (int8_t)nid;
+            if (p->num_nobles < SPLENDOR_NUM_BOARD_NOBLES) {
+                p->nobles_claimed[p->num_nobles++] = (int8_t)nid;
+            }
             env->nobles[n] = -1;
             noble_claimed = (int8_t)nid;
             break;
@@ -778,6 +795,469 @@ static int splendor_greedy_bot(Splendor* env) {
     return 66;
 }
 
+static void splendor_shuffle_i8(int8_t* arr, int n, uint64_t* rng) {
+    for (int i = n - 1; i > 0; i--) {
+        int j = (int)splendor_rng_bound(rng, (uint32_t)(i + 1));
+        int8_t tmp = arr[i];
+        arr[i] = arr[j];
+        arr[j] = tmp;
+    }
+}
+
+/* --- Observation-Limited, Separate-RNG C MCTS Bot --- */
+
+typedef struct {
+    int32_t visits;
+    float value_sum; /* sum of values from root_player perspective */
+    int8_t mover;
+    int8_t expanded;
+    float priors[SPLENDOR_NUM_ACTIONS];
+    int16_t children[SPLENDOR_NUM_ACTIONS]; /* -1 if unexpanded */
+} SplendorMctsNode;
+
+/* Determinize hidden information strictly from `observer`'s observable view.
+ * NEVER reads src->deck0/1/2, src->master_rng, src->bot_rng, or opponent
+ * blind-reserved card identities (only their public tier). */
+static void splendor_determinize_for_player(
+    const Splendor* src, int observer, uint64_t* rng, Splendor* out
+) {
+    memset(out, 0, sizeof(*out));
+    int opp = 1 - observer;
+
+    /* Copy strictly public state */
+    memcpy(out->bank, src->bank, sizeof(out->bank));
+    memcpy(out->board, src->board, sizeof(out->board));
+    memcpy(out->nobles, src->nobles, sizeof(out->nobles));
+    memcpy(out->deck_top, src->deck_top, sizeof(out->deck_top));
+    out->current_player = src->current_player;
+    out->learner_seat = src->learner_seat;
+    out->phase = src->phase;
+    out->half_turns = src->half_turns;
+    out->final_round = src->final_round;
+    out->done = src->done;
+
+    /* Copy observer's own full state (observer knows own blind reserves) */
+    out->players[observer] = src->players[observer];
+
+    /* Copy opponent's public state ONLY */
+    const SplendorPlayer* sop = &src->players[opp];
+    SplendorPlayer* dop = &out->players[opp];
+    memcpy(dop->gems, sop->gems, sizeof(dop->gems));
+    memcpy(dop->bonuses, sop->bonuses, sizeof(dop->bonuses));
+    dop->points = sop->points;
+    dop->num_purchased = sop->num_purchased;
+    if (sop->num_purchased > 0) {
+        memcpy(dop->purchased, sop->purchased, (size_t)sop->num_purchased);
+    }
+    dop->num_reserved = sop->num_reserved;
+    dop->num_nobles = sop->num_nobles;
+    for (int n = 0; n < SPLENDOR_NUM_BOARD_NOBLES; n++) {
+        dop->nobles_claimed[n] = sop->nobles_claimed[n];
+    }
+
+    int8_t opp_blind_tier[SPLENDOR_MAX_RESERVES] = {-1, -1, -1};
+    for (int r = 0; r < SPLENDOR_MAX_RESERVES; r++) {
+        dop->reserved[r] = -1;
+        dop->reserved_blind[r] = 0;
+        if (r < sop->num_reserved) {
+            dop->reserved_blind[r] = sop->reserved_blind[r];
+            if (!sop->reserved_blind[r]) {
+                dop->reserved[r] = sop->reserved[r];
+            } else {
+                int cid = sop->reserved[r];
+                int t = (cid >= 0 && cid < SPLENDOR_NUM_CARDS) ? (int)SPLENDOR_CARDS[cid].tier : 0;
+                opp_blind_tier[r] = (int8_t)t;
+            }
+        }
+    }
+
+    /* Mark ONLY publicly known + observer-owned cards as seen */
+    uint8_t seen[SPLENDOR_NUM_CARDS];
+    memset(seen, 0, sizeof(seen));
+    for (int t = 0; t < 3; t++) {
+        for (int s = 0; s < 4; s++) {
+            int cid = src->board[t][s];
+            if (cid >= 0 && cid < SPLENDOR_NUM_CARDS) seen[cid] = 1;
+        }
+    }
+    for (int p = 0; p < 2; p++) {
+        const SplendorPlayer* pl = &src->players[p];
+        for (int i = 0; i < pl->num_purchased; i++) {
+            int cid = pl->purchased[i];
+            if (cid >= 0 && cid < SPLENDOR_NUM_CARDS) seen[cid] = 1;
+        }
+    }
+    const SplendorPlayer* sob = &src->players[observer];
+    for (int r = 0; r < sob->num_reserved; r++) {
+        int cid = sob->reserved[r];
+        if (cid >= 0 && cid < SPLENDOR_NUM_CARDS) seen[cid] = 1;
+    }
+    for (int r = 0; r < sop->num_reserved; r++) {
+        if (!sop->reserved_blind[r]) {
+            int cid = sop->reserved[r];
+            if (cid >= 0 && cid < SPLENDOR_NUM_CARDS) seen[cid] = 1;
+        }
+    }
+
+    /* Reconstruct and shuffle unknown card pool per tier in canonical ID order */
+    for (int t = 0; t < 3; t++) {
+        int start = SPLENDOR_TIER_START[t];
+        int sz = SPLENDOR_TIER_SIZE[t];
+        int8_t unknown[40];
+        int n_unk = 0;
+        for (int i = 0; i < sz; i++) {
+            int cid = start + i;
+            if (!seen[cid]) unknown[n_unk++] = (int8_t)cid;
+        }
+        splendor_shuffle_i8(unknown, n_unk, rng);
+
+        int cursor = 0;
+        for (int r = 0; r < dop->num_reserved; r++) {
+            if (dop->reserved_blind[r] && opp_blind_tier[r] == t && cursor < n_unk) {
+                dop->reserved[r] = unknown[cursor++];
+            }
+        }
+
+        int8_t* dst_deck = splendor_deck_ptr(out, t);
+        int avail_for_deck = n_unk - cursor;
+        int want_in_deck = sz - (int)out->deck_top[t];
+        if (want_in_deck > avail_for_deck) {
+            out->deck_top[t] = (int8_t)(sz - avail_for_deck);
+            want_in_deck = avail_for_deck;
+        }
+        for (int i = 0; i < want_in_deck; i++) {
+            dst_deck[out->deck_top[t] + i] = unknown[cursor++];
+        }
+    }
+
+    out->bot_rng = splendor_rng_next(rng);
+    out->observations = NULL;
+    out->trace_enabled = 0;
+    out->trace = NULL;
+}
+
+static float splendor_terminal_value(const Splendor* sim, int perspective) {
+    int o = 1 - perspective;
+    int ps = sim->players[perspective].points;
+    int po = sim->players[o].points;
+    if (ps > po) return 1.0f;
+    if (ps < po) return -1.0f;
+    int cs = sim->players[perspective].num_purchased;
+    int co = sim->players[o].num_purchased;
+    if (cs < co) return 1.0f;
+    if (cs > co) return -1.0f;
+    return 0.0f;
+}
+
+static float splendor_player_heuristic(const Splendor* sim, int pid) {
+    const SplendorPlayer* p = &sim->players[pid];
+    float sc = (float)p->points * 3.6f;
+    if (p->points >= 12) sc += (float)(p->points - 11) * 1.2f;
+
+    int total_bonuses = 0;
+    for (int c = 0; c < 5; c++) total_bonuses += p->bonuses[c];
+    sc += (float)total_bonuses * 1.35f;
+
+    int color_gems = p->gems[0] + p->gems[1] + p->gems[2] + p->gems[3] + p->gems[4];
+    sc += (float)color_gems * 0.35f + (float)p->gems[SPLENDOR_GOLD] * 0.70f;
+
+    /* Noble proximity */
+    for (int n = 0; n < SPLENDOR_NUM_BOARD_NOBLES; n++) {
+        int nid = sim->nobles[n];
+        if (nid < 0) continue;
+        const SplendorNoble* nb = &SPLENDOR_NOBLES[nid];
+        int miss = 0;
+        for (int c = 0; c < 5; c++) {
+            if (p->bonuses[c] < nb->req[c]) miss += (nb->req[c] - p->bonuses[c]);
+        }
+        if (miss <= 3) sc += (float)(4 - miss) * 0.75f;
+    }
+
+    /* Near-affordable high-point card potential */
+    float best_threat = 0.0f;
+    for (int t = 0; t < 3; t++) {
+        for (int s = 0; s < 4; s++) {
+            int cid = sim->board[t][s];
+            if (cid < 0) continue;
+            const SplendorCard* card = &SPLENDOR_CARDS[cid];
+            if (card->points == 0) continue;
+            int miss = splendor_card_missing(p, cid, NULL) - p->gems[SPLENDOR_GOLD];
+            if (miss <= 2) {
+                float th = (float)card->points / (float)(miss <= 0 ? 1 : miss + 1);
+                if (th > best_threat) best_threat = th;
+            }
+        }
+    }
+    for (int r = 0; r < p->num_reserved; r++) {
+        int cid = p->reserved[r];
+        if (cid < 0) continue;
+        const SplendorCard* card = &SPLENDOR_CARDS[cid];
+        int miss = splendor_card_missing(p, cid, NULL) - p->gems[SPLENDOR_GOLD];
+        if (miss <= 2) {
+            float th = (float)(card->points + 0.5f) / (float)(miss <= 0 ? 1 : miss + 1);
+            if (th > best_threat) best_threat = th;
+        }
+    }
+    sc += best_threat * 0.85f;
+    return sc;
+}
+
+static float splendor_eval_leaf(const Splendor* sim, int perspective) {
+    if (sim->done) return splendor_terminal_value(sim, perspective);
+    float diff = splendor_player_heuristic(sim, perspective)
+               - splendor_player_heuristic(sim, 1 - perspective);
+    return tanhf(diff / 12.0f);
+}
+
+static void splendor_mcts_priors(const Splendor* sim, float priors[SPLENDOR_NUM_ACTIONS]) {
+    const SplendorPlayer* p = &sim->players[sim->current_player];
+    float logits[SPLENDOR_NUM_ACTIONS];
+    float max_l = -1e9f;
+
+    /* Find top target card missing gems for gem-taking prior */
+    int target_missing[5] = {0, 0, 0, 0, 0};
+    int best_tscore = -1000000;
+    for (int t = 0; t < 3; t++) {
+        for (int s = 0; s < 4; s++) {
+            int cid = sim->board[t][s];
+            if (cid < 0) continue;
+            int mv[5];
+            int miss = splendor_card_missing(p, cid, mv);
+            int eff = miss - p->gems[SPLENDOR_GOLD];
+            if (eff < 1) eff = 1;
+            int sc = (SPLENDOR_CARDS[cid].points * 40 + 25) * 10 / (eff + 1);
+            if (sc > best_tscore) {
+                best_tscore = sc;
+                memcpy(target_missing, mv, sizeof(target_missing));
+            }
+        }
+    }
+    for (int r = 0; r < p->num_reserved; r++) {
+        int cid = p->reserved[r];
+        if (cid < 0) continue;
+        int mv[5];
+        int miss = splendor_card_missing(p, cid, mv);
+        int eff = miss - p->gems[SPLENDOR_GOLD];
+        if (eff < 1) eff = 1;
+        int sc = (SPLENDOR_CARDS[cid].points * 45 + 35) * 10 / (eff + 1);
+        if (sc > best_tscore) {
+            best_tscore = sc;
+            memcpy(target_missing, mv, sizeof(target_missing));
+        }
+    }
+
+    int cur_gems = splendor_total_gems(p);
+    for (int a = 0; a < SPLENDOR_NUM_ACTIONS; a++) {
+        if (!sim->legal_mask[a]) {
+            logits[a] = -1e9f;
+            continue;
+        }
+        float l = 0.0f;
+        if (a >= 30 && a <= 44) {
+            int cid = (a < 42) ? sim->board[(a - 30) / 4][(a - 30) % 4] : p->reserved[a - 42];
+            const SplendorCard* card = &SPLENDOR_CARDS[cid];
+            l = 1.6f + (float)card->points * 0.65f;
+            int noble_pts = 0;
+            for (int n = 0; n < SPLENDOR_NUM_BOARD_NOBLES; n++) {
+                int nid = sim->nobles[n];
+                if (nid < 0) continue;
+                const SplendorNoble* nb = &SPLENDOR_NOBLES[nid];
+                int ok = 1;
+                for (int c = 0; c < 5; c++) {
+                    if (p->bonuses[c] + (c == card->color ? 1 : 0) < nb->req[c]) { ok = 0; break; }
+                }
+                if (ok) { noble_pts = 3; break; }
+                if (p->bonuses[card->color] < nb->req[card->color]) l += 0.25f;
+            }
+            if (noble_pts > 0) l += 1.5f;
+            if (p->points + card->points + noble_pts >= SPLENDOR_WIN_POINTS) l += 4.0f;
+            if (a >= 42) l += 0.2f;
+        } else if (a <= 29) {
+            int take[5] = {0, 0, 0, 0, 0};
+            int n_taken = 0;
+            if (a <= 9) {
+                take[SPLENDOR_TRIPLES[a][0]] = 1;
+                take[SPLENDOR_TRIPLES[a][1]] = 1;
+                take[SPLENDOR_TRIPLES[a][2]] = 1;
+                n_taken = 3;
+            } else if (a <= 19) {
+                take[SPLENDOR_PAIRS[a - 10][0]] = 1;
+                take[SPLENDOR_PAIRS[a - 10][1]] = 1;
+                n_taken = 2;
+            } else if (a <= 24) {
+                take[a - 20] = 1;
+                n_taken = 1;
+            } else {
+                take[a - 25] = 2;
+                n_taken = 2;
+            }
+            l = 0.2f + (float)n_taken * 0.20f;
+            for (int c = 0; c < 5; c++) {
+                if (take[c] > 0) {
+                    int useful = (take[c] < target_missing[c]) ? take[c] : target_missing[c];
+                    l += (float)useful * 0.45f;
+                }
+            }
+            int ov = (cur_gems + n_taken) - SPLENDOR_MAX_GEMS;
+            if (ov > 0) l -= (float)ov * 0.35f;
+        } else if (a >= 45 && a <= 59) {
+            l = -0.35f + ((sim->bank[SPLENDOR_GOLD] > 0) ? 0.35f : 0.0f);
+            if (a <= 56) {
+                int cid = sim->board[(a - 45) / 4][(a - 45) % 4];
+                if (cid >= 0) l += (float)SPLENDOR_CARDS[cid].points * 0.25f;
+            }
+        } else if (a >= 60 && a <= 65) {
+            int c = a - 60;
+            l = (c == SPLENDOR_GOLD) ? -3.0f : (float)p->gems[c] * 0.4f;
+        }
+        logits[a] = l;
+        if (l > max_l) max_l = l;
+    }
+
+    float sum = 0.0f;
+    for (int a = 0; a < SPLENDOR_NUM_ACTIONS; a++) {
+        if (sim->legal_mask[a]) {
+            float e = expf(logits[a] - max_l);
+            priors[a] = e;
+            sum += e;
+        } else {
+            priors[a] = 0.0f;
+        }
+    }
+    if (sum > 0.0f) {
+        float inv = 1.0f / sum;
+        for (int a = 0; a < SPLENDOR_NUM_ACTIONS; a++) priors[a] *= inv;
+    }
+}
+
+static void splendor_mcts_init_node(SplendorMctsNode* node, const Splendor* sim) {
+    node->visits = 0;
+    node->value_sum = 0.0f;
+    node->mover = sim->current_player;
+    node->expanded = 1;
+    splendor_mcts_priors(sim, node->priors);
+    for (int a = 0; a < SPLENDOR_NUM_ACTIONS; a++) node->children[a] = -1;
+}
+
+static int splendor_mcts_bot(const Splendor* env, int sims, uint64_t* rng) {
+    int root_player = env->current_player;
+
+    /* Fast path: if only 1 legal action exists, return it immediately */
+    int legal_count = 0;
+    int first_legal = 66;
+    for (int a = 0; a < SPLENDOR_NUM_ACTIONS; a++) {
+        if (env->legal_mask[a]) {
+            if (legal_count == 0) first_legal = a;
+            legal_count++;
+        }
+    }
+    if (legal_count <= 1) return first_legal;
+    if (sims < 1) sims = SPLENDOR_DEFAULT_MCTS_SIMS;
+    if (sims > 4096) sims = 4096;
+
+    int max_nodes = sims + 1;
+    SplendorMctsNode* tree = (SplendorMctsNode*)malloc((size_t)max_nodes * sizeof(SplendorMctsNode));
+    if (!tree) return first_legal;
+    int num_nodes = 1;
+    Splendor root_det;
+    splendor_determinize_for_player(env, root_player, rng, &root_det);
+    splendor_compute_legal_mask(&root_det);
+    splendor_mcts_init_node(&tree[0], &root_det);
+
+    const float c_puct = 1.35f;
+
+    for (int s = 0; s < sims; s++) {
+        Splendor sim;
+        splendor_determinize_for_player(env, root_player, rng, &sim);
+
+        int path[64];
+        int path_len = 0;
+        int node_idx = 0;
+        path[path_len++] = 0;
+
+        /* 1. Selection + Expansion */
+        while (!sim.done && path_len < 63) {
+            splendor_compute_legal_mask(&sim);
+            SplendorMctsNode* node = &tree[node_idx];
+            float sqrt_parent = sqrtf((float)(node->visits + 1));
+            /* Always sign Q using the current determinization's actual mover. */
+            float sign = (sim.current_player == root_player) ? 1.0f : -1.0f;
+
+            int best_a = -1;
+            float best_score = -1e9f;
+            for (int a = 0; a < SPLENDOR_NUM_ACTIONS; a++) {
+                if (!sim.legal_mask[a]) continue;
+                int16_t cidx = node->children[a];
+                float q = 0.0f;
+                float n_child = 0.0f;
+                if (cidx >= 0) {
+                    const SplendorMctsNode* ch = &tree[cidx];
+                    n_child = (float)ch->visits;
+                    if (ch->visits > 0) q = sign * (ch->value_sum / n_child);
+                }
+                float p_a = node->priors[a];
+                if (p_a < 1e-4f) p_a = 1e-4f;
+                float u = c_puct * p_a * sqrt_parent / (1.0f + n_child);
+                float score = q + u;
+                if (score > best_score) {
+                    best_score = score;
+                    best_a = a;
+                }
+            }
+            if (best_a < 0) break;
+
+            splendor_apply_action(&sim, best_a);
+
+            if (node->children[best_a] < 0) {
+                if (num_nodes < max_nodes) {
+                    int new_idx = num_nodes++;
+                    splendor_compute_legal_mask(&sim);
+                    splendor_mcts_init_node(&tree[new_idx], &sim);
+                    node->children[best_a] = (int16_t)new_idx;
+                    path[path_len++] = new_idx;
+                }
+                break;
+            } else {
+                node_idx = node->children[best_a];
+                path[path_len++] = node_idx;
+            }
+        }
+
+        /* 2. Truncated Greedy Rollout + Leaf Evaluation */
+        for (int ply = 0; ply < SPLENDOR_MCTS_ROLLOUT_PLIES && !sim.done; ply++) {
+            splendor_compute_legal_mask(&sim);
+            int ra = splendor_greedy_bot(&sim);
+            splendor_apply_action(&sim, ra);
+        }
+        float val = splendor_eval_leaf(&sim, root_player);
+
+        /* 3. Backpropagation (stored in root_player perspective) */
+        for (int k = 0; k < path_len; k++) {
+            tree[path[k]].visits += 1;
+            tree[path[k]].value_sum += val;
+        }
+    }
+
+    /* Select legal root action with highest visits (tie-break by Q) */
+    int best_a = first_legal;
+    int32_t best_v = -1;
+    float best_q = -1e9f;
+    for (int a = 0; a < SPLENDOR_NUM_ACTIONS; a++) {
+        if (!env->legal_mask[a]) continue;
+        int16_t cidx = tree[0].children[a];
+        if (cidx < 0) continue;
+        int32_t v = tree[cidx].visits;
+        float q = (v > 0) ? (tree[cidx].value_sum / (float)v) : -1e9f;
+        if (v > best_v || (v == best_v && q > best_q)) {
+            best_v = v;
+            best_q = q;
+            best_a = a;
+        }
+    }
+    free(tree);
+    return best_a;
+}
+
 static void splendor_finalize_episode(Splendor* env) {
     int s = env->learner_seat;
     int o = 1 - s;
@@ -834,19 +1314,15 @@ static void splendor_finalize_episode(Splendor* env) {
 static void splendor_run_opponent_until_learner(Splendor* env) {
     while (!env->done && env->current_player != env->learner_seat) {
         splendor_compute_legal_mask(env);
-        int opp_action = (env->opponent_type == SPLENDOR_OPP_GREEDY)
-            ? splendor_greedy_bot(env)
-            : splendor_random_bot(env);
+        int opp_action;
+        if (env->opponent_type == SPLENDOR_OPP_MCTS) {
+            opp_action = splendor_mcts_bot(env, env->mcts_sims, &env->mcts_rng);
+        } else if (env->opponent_type == SPLENDOR_OPP_GREEDY) {
+            opp_action = splendor_greedy_bot(env);
+        } else {
+            opp_action = splendor_random_bot(env);
+        }
         splendor_apply_action(env, opp_action);
-    }
-}
-
-static void splendor_shuffle_i8(int8_t* arr, int n, uint64_t* rng) {
-    for (int i = n - 1; i > 0; i--) {
-        int j = (int)splendor_rng_bound(rng, (uint32_t)(i + 1));
-        int8_t tmp = arr[i];
-        arr[i] = arr[j];
-        arr[j] = tmp;
     }
 }
 
@@ -858,6 +1334,8 @@ static void splendor_reset_deal(Splendor* env, uint64_t deal_seed, int learner_s
     uint64_t deal_rng = deal_seed ^ 0xa0761d6478bd642fULL;
     /* Deterministic bot RNG seeded from deal_seed + seat so paired games are reproducible */
     env->bot_rng = deal_seed ^ 0xe7037ed1a0b428dbULL ^ ((uint64_t)env->learner_seat * 0x9e3779b97f4a7c15ULL);
+    /* Separate MCTS RNG with distinct domain salt (never shares state with master_rng/bot_rng) */
+    env->mcts_rng = deal_seed ^ 0x3c6ef372fe94f82bULL ^ ((uint64_t)env->learner_seat * 0x517cc1b727220a95ULL);
 
     /* Init bank */
     for (int c = 0; c < 5; c++) env->bank[c] = SPLENDOR_INIT_COLOR_GEMS;

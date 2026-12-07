@@ -997,7 +997,7 @@ def test_ppo_ratio_unity() -> None:
     import torch
 
     from env.splendor_env import SplendorEnv
-    from policy import SplendorPolicy
+    import policy as policy_mod
     from wrapper import MaskedPolicyWrapper, assert_ppo_ratio_unity
 
     torch.manual_seed(42)
@@ -1008,7 +1008,7 @@ def test_ppo_ratio_unity() -> None:
         seed=42,
         backend=pufferlib.vector.Serial,
     )
-    policy = MaskedPolicyWrapper(SplendorPolicy(obs_dim=320, num_actions=67, hidden_size=128))
+    policy = MaskedPolicyWrapper(policy_mod.build_policy(obs_dim=320, num_actions=67))
 
     with tempfile.TemporaryDirectory() as tmpdir:
         train_cfg = dict(

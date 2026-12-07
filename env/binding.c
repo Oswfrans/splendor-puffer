@@ -20,6 +20,9 @@ static PyObject* py_env_get_last_info(PyObject* self, PyObject* args);
 static PyObject* py_get_cards(PyObject* self, PyObject* args);
 static PyObject* py_get_nobles(PyObject* self, PyObject* args);
 static PyObject* py_bench_c(PyObject* self, PyObject* args);
+static PyObject* py_vec_mcts_action(PyObject* self, PyObject* args);
+static PyObject* py_env_mcts_action(PyObject* self, PyObject* args);
+static PyObject* py_mcts_vs_greedy_match(PyObject* self, PyObject* args);
 
 #define MY_METHODS \
     {"vec_reset_seed", py_vec_reset_seed, METH_VARARGS, "Deterministic vec reset with seed"}, \
@@ -35,7 +38,10 @@ static PyObject* py_bench_c(PyObject* self, PyObject* args);
     {"env_get_last_info", py_env_get_last_info, METH_VARARGS, "Scalar get last completed episode info"}, \
     {"get_cards", py_get_cards, METH_NOARGS, "Return official 90-card table"}, \
     {"get_nobles", py_get_nobles, METH_NOARGS, "Return official 10-noble table"}, \
-    {"bench_c", py_bench_c, METH_VARARGS, "Run pure C throughput benchmark"}
+    {"bench_c", py_bench_c, METH_VARARGS, "Run pure C throughput benchmark"}, \
+    {"vec_mcts_action", py_vec_mcts_action, METH_VARARGS, "Compute observation-limited MCTS action for a lane without mutating env RNGs"}, \
+    {"env_mcts_action", py_env_mcts_action, METH_VARARGS, "Compute observation-limited MCTS action for a scalar env without mutating env RNGs"}, \
+    {"mcts_vs_greedy_match", py_mcts_vs_greedy_match, METH_VARARGS, "Run paired seat-swapped MctsBot vs GreedyBot match in pure C"}
 
 #include "env_binding.h"
 
@@ -54,6 +60,9 @@ static int my_init(Env* env, PyObject* args, PyObject* kwargs) {
     env->opponent_type = unpack_optional_int(kwargs, "opponent", SPLENDOR_OPP_GREEDY);
     env->seat_mode = unpack_optional_int(kwargs, "seat_mode", SPLENDOR_SEAT_BALANCED);
     env->auto_reset = unpack_optional_int(kwargs, "auto_reset", 1);
+    env->mcts_sims = unpack_optional_int(kwargs, "mcts_sims", SPLENDOR_DEFAULT_MCTS_SIMS);
+    if (env->mcts_sims < 1) env->mcts_sims = 1;
+    if (env->mcts_sims > 4096) env->mcts_sims = 4096;
 
     if (env->seat_mode == SPLENDOR_SEAT_0) {
         env->fixed_seat = 0;
@@ -177,6 +186,7 @@ static PyObject* splendor_state_to_pydict(const Splendor* env) {
         set_item_steal(d, "deal_seed", PyLong_FromUnsignedLongLong(env->deal_seed)) < 0 ||
         set_item_steal(d, "bot_rng", PyLong_FromUnsignedLongLong(env->bot_rng)) < 0 ||
         set_item_steal(d, "master_rng", PyLong_FromUnsignedLongLong(env->master_rng)) < 0 ||
+        set_item_steal(d, "mcts_rng", PyLong_FromUnsignedLongLong(env->mcts_rng)) < 0 ||
         set_item_steal(d, "legal_mask", u8_list(env->legal_mask, SPLENDOR_NUM_ACTIONS)) < 0) {
         goto fail;
     }
@@ -390,6 +400,11 @@ static int splendor_state_from_pydict(Splendor* env, PyObject* d) {
         unsigned long long uv = PyLong_AsUnsignedLongLong(v);
         if (uv == (unsigned long long)-1 && PyErr_Occurred()) return -1;
         tmp.master_rng = (uint64_t)uv;
+    }
+    if ((v = PyDict_GetItemString(d, "mcts_rng"))) {
+        unsigned long long uv = PyLong_AsUnsignedLongLong(v);
+        if (uv == (unsigned long long)-1 && PyErr_Occurred()) return -1;
+        tmp.mcts_rng = (uint64_t)uv;
     }
 
     *env = tmp;
@@ -809,4 +824,186 @@ static PyObject* py_bench_c(PyObject* self, PyObject* args) {
     set_item_steal(d, "completed_games", PyLong_FromLong(completed_games));
     set_item_steal(d, "elapsed_sec", PyFloat_FromDouble(elapsed));
     return d;
+}
+
+static PyObject* py_vec_mcts_action(PyObject* self, PyObject* args) {
+    (void)self;
+    unsigned long long handle_u = 0;
+    int env_id = 0;
+    int mcts_sims = SPLENDOR_DEFAULT_MCTS_SIMS;
+    PyObject* seed_obj = Py_None;
+    if (!PyArg_ParseTuple(args, "Ki|iO", &handle_u, &env_id, &mcts_sims, &seed_obj)) return NULL;
+    VecEnv* vec = (VecEnv*)(uintptr_t)handle_u;
+    if (!vec || env_id < 0 || env_id >= vec->num_envs) {
+        PyErr_SetString(PyExc_IndexError, "env_id out of range");
+        return NULL;
+    }
+    if (mcts_sims < 1 || mcts_sims > 4096) {
+        PyErr_SetString(PyExc_ValueError, "mcts_sims must be in [1, 4096]");
+        return NULL;
+    }
+    const Splendor* env = vec->envs[env_id];
+    uint64_t local_rng = env->mcts_rng;
+    if (seed_obj != Py_None) {
+        unsigned long long uv = PyLong_AsUnsignedLongLong(seed_obj);
+        if (uv == (unsigned long long)-1 && PyErr_Occurred()) return NULL;
+        local_rng = (uint64_t)uv;
+    }
+    int action = splendor_mcts_bot(env, mcts_sims, &local_rng);
+    return PyLong_FromLong(action);
+}
+
+static PyObject* py_env_mcts_action(PyObject* self, PyObject* args) {
+    (void)self;
+    unsigned long long handle_u = 0;
+    int mcts_sims = SPLENDOR_DEFAULT_MCTS_SIMS;
+    PyObject* seed_obj = Py_None;
+    if (!PyArg_ParseTuple(args, "K|iO", &handle_u, &mcts_sims, &seed_obj)) return NULL;
+    Splendor* env = (Splendor*)(uintptr_t)handle_u;
+    if (!env) {
+        PyErr_SetString(PyExc_ValueError, "Invalid env handle");
+        return NULL;
+    }
+    if (mcts_sims < 1 || mcts_sims > 4096) {
+        PyErr_SetString(PyExc_ValueError, "mcts_sims must be in [1, 4096]");
+        return NULL;
+    }
+    uint64_t local_rng = env->mcts_rng;
+    if (seed_obj != Py_None) {
+        unsigned long long uv = PyLong_AsUnsignedLongLong(seed_obj);
+        if (uv == (unsigned long long)-1 && PyErr_Occurred()) return NULL;
+        local_rng = (uint64_t)uv;
+    }
+    int action = splendor_mcts_bot(env, mcts_sims, &local_rng);
+    return PyLong_FromLong(action);
+}
+
+/* Fast pure-C paired seat-swapped match: MctsBot vs GreedyBot.
+ * Each deal_seed is played twice: once with MctsBot as Seat 0 and once as Seat 1. */
+static PyObject* py_mcts_vs_greedy_match(PyObject* self, PyObject* args) {
+    (void)self;
+    PyObject* deals_obj = NULL;
+    int mcts_sims = SPLENDOR_DEFAULT_MCTS_SIMS;
+    if (!PyArg_ParseTuple(args, "O|i", &deals_obj, &mcts_sims)) return NULL;
+    if (mcts_sims < 1 || mcts_sims > 4096) {
+        PyErr_SetString(PyExc_ValueError, "mcts_sims must be in [1, 4096]");
+        return NULL;
+    }
+
+    PyObject* deals_fast = PySequence_Fast(deals_obj, "deal_seeds must be a sequence");
+    if (!deals_fast) return NULL;
+    Py_ssize_t n_deals = PySequence_Fast_GET_SIZE(deals_fast);
+
+    uint64_t* deals = (uint64_t*)malloc((size_t)(n_deals > 0 ? n_deals : 1) * sizeof(uint64_t));
+    if (!deals) {
+        Py_DECREF(deals_fast);
+        return PyErr_NoMemory();
+    }
+    for (Py_ssize_t i = 0; i < n_deals; i++) {
+        unsigned long long dseed = PyLong_AsUnsignedLongLong(PySequence_Fast_GET_ITEM(deals_fast, i));
+        if (dseed == (unsigned long long)-1 && PyErr_Occurred()) {
+            free(deals);
+            Py_DECREF(deals_fast);
+            return NULL;
+        }
+        deals[i] = (uint64_t)dseed;
+    }
+    Py_DECREF(deals_fast);
+
+    PyObject* per_deal = PyList_New(n_deals);
+    if (!per_deal) {
+        free(deals);
+        return NULL;
+    }
+
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+
+    long wins_s0 = 0, draws_s0 = 0, losses_s0 = 0, caps_s0 = 0;
+    long wins_s1 = 0, draws_s1 = 0, losses_s1 = 0, caps_s1 = 0;
+    long total_half_turns = 0;
+
+    for (Py_ssize_t i = 0; i < n_deals; i++) {
+        double deal_scores[2] = {0.0, 0.0};
+        for (int mcts_seat = 0; mcts_seat < 2; mcts_seat++) {
+            Splendor game;
+            memset(&game, 0, sizeof(game));
+            float obs_dummy[SPLENDOR_OBS_DIM];
+            int act_dummy = 0;
+            float rew_dummy = 0.0f;
+            unsigned char term_dummy = 0;
+            game.observations = obs_dummy;
+            game.actions = &act_dummy;
+            game.rewards = &rew_dummy;
+            game.terminals = &term_dummy;
+            /* Set learner_seat = mcts_seat, opponent = GreedyBot, auto_reset = 0 */
+            game.opponent_type = SPLENDOR_OPP_GREEDY;
+            game.seat_mode = (mcts_seat == 0) ? SPLENDOR_SEAT_0 : SPLENDOR_SEAT_1;
+            game.auto_reset = 0;
+            game.mcts_sims = mcts_sims;
+
+            splendor_reset_deal(&game, deals[i], mcts_seat);
+            while (!game.done) {
+                int act = splendor_mcts_bot(&game, mcts_sims, &game.mcts_rng);
+                act_dummy = act;
+                c_step(&game);
+            }
+
+            double sc = game.last_info.win + 0.5 * game.last_info.draw;
+            deal_scores[mcts_seat] = sc;
+            total_half_turns += game.last_info.half_turns;
+            if (mcts_seat == 0) {
+                if (game.last_info.win > 0.5f) wins_s0++;
+                else if (game.last_info.draw > 0.5f) draws_s0++;
+                else losses_s0++;
+                if (game.last_info.cap_hit > 0.5f) caps_s0++;
+            } else {
+                if (game.last_info.win > 0.5f) wins_s1++;
+                else if (game.last_info.draw > 0.5f) draws_s1++;
+                else losses_s1++;
+                if (game.last_info.cap_hit > 0.5f) caps_s1++;
+            }
+        }
+        PyObject* item = PyFloat_FromDouble(0.5 * (deal_scores[0] + deal_scores[1]));
+        if (!item) {
+            free(deals);
+            Py_DECREF(per_deal);
+            return NULL;
+        }
+        PyList_SET_ITEM(per_deal, i, item);
+    }
+
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    double elapsed = (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) * 1e-9;
+    free(deals);
+
+    long total_games = (long)(n_deals * 2);
+    double wr_s0 = (n_deals > 0) ? ((double)wins_s0 + 0.5 * (double)draws_s0) / (double)n_deals : 0.0;
+    double wr_s1 = (n_deals > 0) ? ((double)wins_s1 + 0.5 * (double)draws_s1) / (double)n_deals : 0.0;
+    double wr = 0.5 * (wr_s0 + wr_s1);
+    double cap_rate = (total_games > 0) ? (double)(caps_s0 + caps_s1) / (double)total_games : 0.0;
+
+    PyObject* res = PyDict_New();
+    if (!res) { Py_DECREF(per_deal); return NULL; }
+    /* Consume per_deal first so error path never leaks its reference. */
+    if (set_item_steal(res, "per_deal_scores", per_deal) < 0 ||
+        set_item_steal(res, "num_deals", PyLong_FromSsize_t(n_deals)) < 0 ||
+        set_item_steal(res, "num_games", PyLong_FromLong(total_games)) < 0 ||
+        set_item_steal(res, "mcts_sims", PyLong_FromLong(mcts_sims)) < 0 ||
+        set_item_steal(res, "winrate", PyFloat_FromDouble(wr)) < 0 ||
+        set_item_steal(res, "winrate_seat0", PyFloat_FromDouble(wr_s0)) < 0 ||
+        set_item_steal(res, "winrate_seat1", PyFloat_FromDouble(wr_s1)) < 0 ||
+        set_item_steal(res, "cap_rate", PyFloat_FromDouble(cap_rate)) < 0 ||
+        set_item_steal(res, "wins_s0", PyLong_FromLong(wins_s0)) < 0 ||
+        set_item_steal(res, "draws_s0", PyLong_FromLong(draws_s0)) < 0 ||
+        set_item_steal(res, "losses_s0", PyLong_FromLong(losses_s0)) < 0 ||
+        set_item_steal(res, "wins_s1", PyLong_FromLong(wins_s1)) < 0 ||
+        set_item_steal(res, "draws_s1", PyLong_FromLong(draws_s1)) < 0 ||
+        set_item_steal(res, "losses_s1", PyLong_FromLong(losses_s1)) < 0 ||
+        set_item_steal(res, "total_half_turns", PyLong_FromLong(total_half_turns)) < 0 ||
+        set_item_steal(res, "elapsed_sec", PyFloat_FromDouble(elapsed)) < 0) {
+        Py_DECREF(res);
+        return NULL;
+    }
+    return res;
 }

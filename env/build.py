@@ -7,6 +7,7 @@ import shlex
 import sys
 import sysconfig
 import subprocess
+import uuid
 from pathlib import Path
 
 import numpy as np
@@ -18,6 +19,7 @@ def build() -> Path:
     src = env_dir / "binding.c"
     ext_suffix = sysconfig.get_config_var("EXT_SUFFIX") or ".so"
     out = env_dir / f"binding{ext_suffix}"
+    tmp_out = env_dir / f"binding{ext_suffix}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
 
     py_inc = sysconfig.get_path("include")
     np_inc = np.get_include()
@@ -39,11 +41,17 @@ def build() -> Path:
         f"-isystem{ocean_inc}",
         f"-I{env_dir}",
         str(src),
+        "-lm",
         "-o",
-        str(out),
+        str(tmp_out),
     ]
     print("Compiling:", " ".join(cmd))
-    subprocess.run(cmd, check=True)
+    try:
+        subprocess.run(cmd, check=True)
+        os.replace(tmp_out, out)
+    finally:
+        if tmp_out.exists():
+            tmp_out.unlink()
     print(f"Built {out} ({out.stat().st_size:,} bytes)")
     return out
 

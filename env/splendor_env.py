@@ -13,6 +13,7 @@ from . import binding
 OPPONENT_MAP = {
     "random": 0,
     "greedy": 1,
+    "mcts": 2,
 }
 
 SEAT_MODE_MAP = {
@@ -37,6 +38,7 @@ class SplendorEnv(pufferlib.PufferEnv):
         buf=None,
         seed: int = 0,
         auto_reset: bool = True,
+        mcts_sims: int = 64,
     ):
         if opponent not in OPPONENT_MAP:
             raise ValueError(f"opponent must be one of {list(OPPONENT_MAP)}, got {opponent!r}")
@@ -54,6 +56,9 @@ class SplendorEnv(pufferlib.PufferEnv):
         self.opponent = opponent
         self.seat_mode = seat_mode
         self.auto_reset = bool(auto_reset)
+        self.mcts_sims = int(mcts_sims)
+        if not (1 <= self.mcts_sims <= 4096):
+            raise ValueError(f"mcts_sims must be in [1, 4096], got {mcts_sims}")
         self.tick = 0
 
         super().__init__(buf)
@@ -73,6 +78,7 @@ class SplendorEnv(pufferlib.PufferEnv):
             opponent=OPPONENT_MAP[opponent],
             seat_mode=SEAT_MODE_MAP[seat_mode],
             auto_reset=1 if self.auto_reset else 0,
+            mcts_sims=self.mcts_sims,
         )
 
     def reset(self, seed: int = 0):
@@ -127,6 +133,18 @@ class SplendorEnv(pufferlib.PufferEnv):
 
     def get_trace(self, env_id: int = 0) -> list[dict]:
         return binding.vec_get_trace(self.c_envs, int(env_id))
+
+    def mcts_action(
+        self,
+        env_id: int = 0,
+        mcts_sims: int | None = None,
+        mcts_seed: int | None = None,
+    ) -> int:
+        sims = self.mcts_sims if mcts_sims is None else int(mcts_sims)
+        if not (1 <= sims <= 4096):
+            raise ValueError(f"mcts_sims must be in [1, 4096], got {sims}")
+        seed_arg = None if mcts_seed is None else int(mcts_seed)
+        return int(binding.vec_mcts_action(self.c_envs, int(env_id), sims, seed_arg))
 
     def render(self):
         binding.vec_render(self.c_envs, 0)
