@@ -1,0 +1,9 @@
+.venv/
+runs/
+trials/
+replays/
+__pycache__/
+*.py[cod]
+*.so
+*.pt
+*.log
