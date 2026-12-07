@@ -338,7 +338,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--ckpt", type=Path, required=True, help="Candidate checkpoint path")
     parser.add_argument("--split", choices=["dev", "holdout"], default="dev")
     parser.add_argument("--num-deals", type=int, default=256)
-    parser.add_argument("--opponents", nargs="+", choices=["random", "greedy", "mcts"], default=["random", "greedy"])
+    parser.add_argument(
+        "--opponents",
+        nargs="+",
+        choices=["random", "greedy", "mcts", "noble", "midrow", "toprow"],
+        default=["random", "greedy"],
+    )
     parser.add_argument("--include-mcts", action="store_true", default=False, help="Append mcts to opponents")
     parser.add_argument("--mcts-sims", type=int, default=64, help="MCTS simulations per move when evaluating mcts")
     parser.add_argument("--batch-size", type=int, default=64)

@@ -42,6 +42,10 @@
 #define SPLENDOR_OPP_RANDOM 0
 #define SPLENDOR_OPP_GREEDY 1
 #define SPLENDOR_OPP_MCTS 2
+#define SPLENDOR_OPP_NOBLE 3
+#define SPLENDOR_OPP_MIDROW 4
+#define SPLENDOR_OPP_TOPROW 5
+#define SPLENDOR_OPP_EXTERNAL 6
 
 #define SPLENDOR_DEFAULT_MCTS_SIMS 64
 #define SPLENDOR_MCTS_MAX_NODES 192
@@ -347,9 +351,8 @@ static void splendor_encode_card(float* dst, int card_id) {
     }
 }
 
-static void splendor_write_obs(Splendor* env) {
-    if (!env->observations) return;
-    float* obs = env->observations;
+static void splendor_write_obs_for_player(const Splendor* env, int perspective, float* obs) {
+    if (!obs) return;
     memset(obs, 0, SPLENDOR_OBS_DIM * sizeof(float));
 
     /* 0..5: Bank gems */
@@ -377,7 +380,7 @@ static void splendor_write_obs(Splendor* env) {
         idx += 6;
     }
 
-    int self_id = env->learner_seat;
+    int self_id = perspective & 1;
     int opp_id = 1 - self_id;
     const SplendorPlayer* me = &env->players[self_id];
     const SplendorPlayer* op = &env->players[opp_id];
@@ -421,12 +424,19 @@ static void splendor_write_obs(Splendor* env) {
     obs[idx++] = (env->phase == SPLENDOR_PHASE_DISCARD) ? 1.0f : 0.0f;
     obs[idx++] = (float)(env->half_turns / 2) / 100.0f;
     obs[idx++] = env->final_round ? 1.0f : 0.0f;
-    obs[idx++] = (env->learner_seat == 1) ? 1.0f : 0.0f;
+    obs[idx++] = (self_id == 1) ? 1.0f : 0.0f;
 
     /* 253..319: Legal mask (67) */
     for (int a = 0; a < SPLENDOR_NUM_ACTIONS; a++) {
         obs[idx++] = env->legal_mask[a] ? 1.0f : 0.0f;
     }
+}
+
+static void splendor_write_obs(Splendor* env) {
+    int perspective = (env->opponent_type == SPLENDOR_OPP_EXTERNAL)
+        ? env->current_player
+        : env->learner_seat;
+    splendor_write_obs_for_player(env, perspective, env->observations);
 }
 
 static void splendor_record_trace(Splendor* env, int8_t player, int8_t phase_before, int8_t action, int8_t noble_claimed) {
@@ -640,7 +650,13 @@ static int splendor_card_missing(const SplendorPlayer* p, int card_id, int missi
     return total;
 }
 
-static int splendor_greedy_bot(Splendor* env) {
+/* Parameterized heuristic bot:
+ *   style == 0: GreedyBot (exact baseline)
+ *   style == 1: NobleBot  (2x noble-progress & noble-completion weight)
+ *   style == 2: MidRowBot (2x Tier 2 / middle-row priority)
+ *   style == 3: TopRowBot (2x Tier 3 / top-row priority)
+ */
+static int splendor_heuristic_bot(Splendor* env, int style) {
     const SplendorPlayer* p = &env->players[env->current_player];
 
     /* 1. DISCARD phase: discard least useful gem (avoid discarding gold) */
@@ -658,6 +674,8 @@ static int splendor_greedy_bot(Splendor* env) {
         return (best_a >= 0) ? best_a : 60;
     }
 
+    int noble_mult = (style == 1) ? 2 : 1;
+
     /* 2. Prefer buying the highest-value affordable card (30..44) */
     int best_buy = -1;
     int best_buy_score = -1000000;
@@ -666,6 +684,8 @@ static int splendor_greedy_bot(Splendor* env) {
         int cid = (a < 42) ? env->board[(a - 30) / 4][(a - 30) % 4] : p->reserved[a - 42];
         const SplendorCard* card = &SPLENDOR_CARDS[cid];
         int sc = (int)card->points * 100;
+        if (style == 2 && card->tier == 1) sc = sc * 2 + 60;
+        if (style == 3 && card->tier == 2) sc = sc * 2 + 80;
 
         /* Check if this card completes a noble */
         int noble_pts = 0;
@@ -680,10 +700,10 @@ static int splendor_greedy_bot(Splendor* env) {
             }
             if (ok) { noble_pts = 3; break; }
             if (p->bonuses[card->color] < nb->req[card->color]) {
-                sc += 25;
+                sc += 25 * noble_mult;
             }
         }
-        if (noble_pts > 0) sc += 250;
+        if (noble_pts > 0) sc += 250 * noble_mult;
         if (p->points + card->points + noble_pts >= SPLENDOR_WIN_POINTS) sc += 2000;
         if (a >= 42) sc += 15; /* Free up reserve slot */
         /* Slight preference for cheaper cost at equal value */
@@ -695,7 +715,18 @@ static int splendor_greedy_bot(Splendor* env) {
             best_buy = a;
         }
     }
-    if (best_buy >= 0) return best_buy;
+    if (best_buy >= 0) {
+        /* TopRowBot (style==3) chases Tier 3 cards instead of buying 0-pt Tier 1 engine cards
+         * when it has gem room to keep collecting for a Tier 3 card. */
+        int skip_buy = 0;
+        if (style == 3 && splendor_total_gems(p) <= 7) {
+            int cid = (best_buy < 42) ? env->board[(best_buy - 30) / 4][(best_buy - 30) % 4] : p->reserved[best_buy - 42];
+            if (SPLENDOR_CARDS[cid].tier == 0 && SPLENDOR_CARDS[cid].points == 0) {
+                skip_buy = 1;
+            }
+        }
+        if (!skip_buy) return best_buy;
+    }
 
     /* 3. Pick a target card (board or reserved) to guide gem taking */
     int target_missing[5] = {0, 0, 0, 0, 0};
@@ -709,7 +740,20 @@ static int splendor_greedy_bot(Splendor* env) {
             int eff_miss = miss - p->gems[SPLENDOR_GOLD];
             if (eff_miss < 1) eff_miss = 1;
             const SplendorCard* card = &SPLENDOR_CARDS[cid];
-            int sc = (card->points * 40 + 25) * 10 / (eff_miss + 1);
+            int base_val = card->points * 40 + 25;
+            if (style == 1) {
+                for (int n = 0; n < SPLENDOR_NUM_BOARD_NOBLES; n++) {
+                    int nid = env->nobles[n];
+                    if (nid >= 0 && p->bonuses[card->color] < SPLENDOR_NOBLES[nid].req[card->color]) {
+                        base_val += 30;
+                    }
+                }
+            } else if (style == 2 && card->tier == 1) {
+                base_val *= 2;
+            } else if (style == 3 && card->tier == 2) {
+                base_val *= 2;
+            }
+            int sc = base_val * 10 / (eff_miss + 1);
             if (sc > best_target_score) {
                 best_target_score = sc;
                 memcpy(target_missing, miss_vec, sizeof(target_missing));
@@ -724,7 +768,20 @@ static int splendor_greedy_bot(Splendor* env) {
         int eff_miss = miss - p->gems[SPLENDOR_GOLD];
         if (eff_miss < 1) eff_miss = 1;
         const SplendorCard* card = &SPLENDOR_CARDS[cid];
-        int sc = (card->points * 45 + 35) * 10 / (eff_miss + 1);
+        int base_val = card->points * 45 + 35;
+        if (style == 1) {
+            for (int n = 0; n < SPLENDOR_NUM_BOARD_NOBLES; n++) {
+                int nid = env->nobles[n];
+                if (nid >= 0 && p->bonuses[card->color] < SPLENDOR_NOBLES[nid].req[card->color]) {
+                    base_val += 30;
+                }
+            }
+        } else if (style == 2 && card->tier == 1) {
+            base_val *= 2;
+        } else if (style == 3 && card->tier == 2) {
+            base_val *= 2;
+        }
+        int sc = base_val * 10 / (eff_miss + 1);
         if (sc > best_target_score) {
             best_target_score = sc;
             memcpy(target_missing, miss_vec, sizeof(target_missing));
@@ -793,6 +850,10 @@ static int splendor_greedy_bot(Splendor* env) {
     if (best_res >= 0) return best_res;
 
     return 66;
+}
+
+static int splendor_greedy_bot(Splendor* env) {
+    return splendor_heuristic_bot(env, 0);
 }
 
 static void splendor_shuffle_i8(int8_t* arr, int n, uint64_t* rng) {
@@ -1311,17 +1372,25 @@ static void splendor_finalize_episode(Splendor* env) {
     env->log.n += 1.0f;
 }
 
+static int splendor_bot_action_by_type(Splendor* env, int opp_type) {
+    if (opp_type == SPLENDOR_OPP_MCTS) {
+        return splendor_mcts_bot(env, env->mcts_sims, &env->mcts_rng);
+    } else if (opp_type == SPLENDOR_OPP_GREEDY) {
+        return splendor_heuristic_bot(env, 0);
+    } else if (opp_type == SPLENDOR_OPP_NOBLE) {
+        return splendor_heuristic_bot(env, 1);
+    } else if (opp_type == SPLENDOR_OPP_MIDROW) {
+        return splendor_heuristic_bot(env, 2);
+    } else if (opp_type == SPLENDOR_OPP_TOPROW) {
+        return splendor_heuristic_bot(env, 3);
+    }
+    return splendor_random_bot(env);
+}
+
 static void splendor_run_opponent_until_learner(Splendor* env) {
     while (!env->done && env->current_player != env->learner_seat) {
         splendor_compute_legal_mask(env);
-        int opp_action;
-        if (env->opponent_type == SPLENDOR_OPP_MCTS) {
-            opp_action = splendor_mcts_bot(env, env->mcts_sims, &env->mcts_rng);
-        } else if (env->opponent_type == SPLENDOR_OPP_GREEDY) {
-            opp_action = splendor_greedy_bot(env);
-        } else {
-            opp_action = splendor_random_bot(env);
-        }
+        int opp_action = splendor_bot_action_by_type(env, env->opponent_type);
         splendor_apply_action(env, opp_action);
     }
 }
@@ -1375,8 +1444,10 @@ static void splendor_reset_deal(Splendor* env, uint64_t deal_seed, int learner_s
     env->learner_steps = 0;
     env->trace_len = 0;
 
-    /* If learner is Seat 1, Seat 0 opponent plays its opening turn synchronously */
-    splendor_run_opponent_until_learner(env);
+    /* If learner is Seat 1 and opponent is internal C bot, Seat 0 plays synchronously */
+    if (env->opponent_type != SPLENDOR_OPP_EXTERNAL) {
+        splendor_run_opponent_until_learner(env);
+    }
 
     splendor_compute_legal_mask(env);
     splendor_write_obs(env);
@@ -1397,7 +1468,7 @@ static void c_step(Splendor* env) {
     env->terminals[0] = 0;
 
     if (env->done) {
-        if (env->auto_reset) {
+        if (env->auto_reset && env->opponent_type != SPLENDOR_OPP_EXTERNAL) {
             c_reset(env);
         }
         return;
@@ -1412,8 +1483,20 @@ static void c_step(Splendor* env) {
         }
     }
 
+    int8_t mover = env->current_player;
     splendor_apply_action(env, action);
-    env->learner_steps += 1;
+    if (mover == env->learner_seat) {
+        env->learner_steps += 1;
+    }
+
+    if (env->opponent_type == SPLENDOR_OPP_EXTERNAL) {
+        if (env->done) {
+            splendor_finalize_episode(env);
+        }
+        splendor_compute_legal_mask(env);
+        splendor_write_obs(env);
+        return;
+    }
 
     if (!env->done) {
         splendor_run_opponent_until_learner(env);

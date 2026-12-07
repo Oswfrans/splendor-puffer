@@ -23,6 +23,10 @@ static PyObject* py_bench_c(PyObject* self, PyObject* args);
 static PyObject* py_vec_mcts_action(PyObject* self, PyObject* args);
 static PyObject* py_env_mcts_action(PyObject* self, PyObject* args);
 static PyObject* py_mcts_vs_greedy_match(PyObject* self, PyObject* args);
+static PyObject* py_bot_vs_bot_match(PyObject* self, PyObject* args);
+static PyObject* py_vec_step_masked(PyObject* self, PyObject* args);
+static PyObject* py_vec_get_turn_info(PyObject* self, PyObject* args);
+static PyObject* py_vec_reset_lanes(PyObject* self, PyObject* args);
 
 #define MY_METHODS \
     {"vec_reset_seed", py_vec_reset_seed, METH_VARARGS, "Deterministic vec reset with seed"}, \
@@ -41,7 +45,11 @@ static PyObject* py_mcts_vs_greedy_match(PyObject* self, PyObject* args);
     {"bench_c", py_bench_c, METH_VARARGS, "Run pure C throughput benchmark"}, \
     {"vec_mcts_action", py_vec_mcts_action, METH_VARARGS, "Compute observation-limited MCTS action for a lane without mutating env RNGs"}, \
     {"env_mcts_action", py_env_mcts_action, METH_VARARGS, "Compute observation-limited MCTS action for a scalar env without mutating env RNGs"}, \
-    {"mcts_vs_greedy_match", py_mcts_vs_greedy_match, METH_VARARGS, "Run paired seat-swapped MctsBot vs GreedyBot match in pure C"}
+    {"mcts_vs_greedy_match", py_mcts_vs_greedy_match, METH_VARARGS, "Run paired seat-swapped MctsBot vs GreedyBot match in pure C"}, \
+    {"bot_vs_bot_match", py_bot_vs_bot_match, METH_VARARGS, "Run paired seat-swapped match between any two built-in C bots"}, \
+    {"vec_step_masked", py_vec_step_masked, METH_VARARGS, "Step only lanes where active_mask[i] != 0"}, \
+    {"vec_get_turn_info", py_vec_get_turn_info, METH_VARARGS, "Return (current_players_i32, learner_seats_i32, dones_u8)"}, \
+    {"vec_reset_lanes", py_vec_reset_lanes, METH_VARARGS, "Reset only lanes where reset_mask[i] != 0"}
 
 #include "env_binding.h"
 
@@ -1006,4 +1014,324 @@ static PyObject* py_mcts_vs_greedy_match(PyObject* self, PyObject* args) {
         return NULL;
     }
     return res;
+}
+
+/* Fast pure-C paired seat-swapped match between any two built-in bots (opp_a vs opp_b). */
+static PyObject* py_bot_vs_bot_match(PyObject* self, PyObject* args) {
+    (void)self;
+    PyObject* deals_obj = NULL;
+    int opp_a = SPLENDOR_OPP_NOBLE;
+    int opp_b = SPLENDOR_OPP_GREEDY;
+    int mcts_sims = SPLENDOR_DEFAULT_MCTS_SIMS;
+    if (!PyArg_ParseTuple(args, "Oii|i", &deals_obj, &opp_a, &opp_b, &mcts_sims)) return NULL;
+    if (opp_a < 0 || opp_a > 5 || opp_b < 0 || opp_b > 5) {
+        PyErr_SetString(PyExc_ValueError, "opp_a and opp_b must be in [0, 5]");
+        return NULL;
+    }
+    if (mcts_sims < 1 || mcts_sims > 4096) {
+        PyErr_SetString(PyExc_ValueError, "mcts_sims must be in [1, 4096]");
+        return NULL;
+    }
+
+    PyObject* deals_fast = PySequence_Fast(deals_obj, "deal_seeds must be a sequence");
+    if (!deals_fast) return NULL;
+    Py_ssize_t n_deals = PySequence_Fast_GET_SIZE(deals_fast);
+
+    uint64_t* deals = (uint64_t*)malloc((size_t)(n_deals > 0 ? n_deals : 1) * sizeof(uint64_t));
+    if (!deals) {
+        Py_DECREF(deals_fast);
+        return PyErr_NoMemory();
+    }
+    for (Py_ssize_t i = 0; i < n_deals; i++) {
+        unsigned long long dseed = PyLong_AsUnsignedLongLong(PySequence_Fast_GET_ITEM(deals_fast, i));
+        if (dseed == (unsigned long long)-1 && PyErr_Occurred()) {
+            free(deals);
+            Py_DECREF(deals_fast);
+            return NULL;
+        }
+        deals[i] = (uint64_t)dseed;
+    }
+    Py_DECREF(deals_fast);
+
+    PyObject* per_deal = PyList_New(n_deals);
+    if (!per_deal) {
+        free(deals);
+        return NULL;
+    }
+
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+
+    long wins_s0 = 0, draws_s0 = 0, losses_s0 = 0, caps_s0 = 0;
+    long wins_s1 = 0, draws_s1 = 0, losses_s1 = 0, caps_s1 = 0;
+    long total_half_turns = 0;
+
+    for (Py_ssize_t i = 0; i < n_deals; i++) {
+        double deal_scores[2] = {0.0, 0.0};
+        for (int a_seat = 0; a_seat < 2; a_seat++) {
+            Splendor game;
+            memset(&game, 0, sizeof(game));
+            float obs_dummy[SPLENDOR_OBS_DIM];
+            int act_dummy = 0;
+            float rew_dummy = 0.0f;
+            unsigned char term_dummy = 0;
+            game.observations = obs_dummy;
+            game.actions = &act_dummy;
+            game.rewards = &rew_dummy;
+            game.terminals = &term_dummy;
+            game.opponent_type = opp_b;
+            game.seat_mode = (a_seat == 0) ? SPLENDOR_SEAT_0 : SPLENDOR_SEAT_1;
+            game.auto_reset = 0;
+            game.mcts_sims = mcts_sims;
+
+            splendor_reset_deal(&game, deals[i], a_seat);
+            while (!game.done) {
+                int act = splendor_bot_action_by_type(&game, opp_a);
+                act_dummy = act;
+                c_step(&game);
+            }
+
+            double sc = game.last_info.win + 0.5 * game.last_info.draw;
+            deal_scores[a_seat] = sc;
+            total_half_turns += game.last_info.half_turns;
+            if (a_seat == 0) {
+                if (game.last_info.win > 0.5f) wins_s0++;
+                else if (game.last_info.draw > 0.5f) draws_s0++;
+                else losses_s0++;
+                if (game.last_info.cap_hit > 0.5f) caps_s0++;
+            } else {
+                if (game.last_info.win > 0.5f) wins_s1++;
+                else if (game.last_info.draw > 0.5f) draws_s1++;
+                else losses_s1++;
+                if (game.last_info.cap_hit > 0.5f) caps_s1++;
+            }
+        }
+        PyObject* item = PyFloat_FromDouble(0.5 * (deal_scores[0] + deal_scores[1]));
+        if (!item) {
+            free(deals);
+            Py_DECREF(per_deal);
+            return NULL;
+        }
+        PyList_SET_ITEM(per_deal, i, item);
+    }
+
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    double elapsed = (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) * 1e-9;
+    free(deals);
+
+    long total_games = (long)(n_deals * 2);
+    double wr_s0 = (n_deals > 0) ? ((double)wins_s0 + 0.5 * (double)draws_s0) / (double)n_deals : 0.0;
+    double wr_s1 = (n_deals > 0) ? ((double)wins_s1 + 0.5 * (double)draws_s1) / (double)n_deals : 0.0;
+    double wr = 0.5 * (wr_s0 + wr_s1);
+    double cap_rate = (total_games > 0) ? (double)(caps_s0 + caps_s1) / (double)total_games : 0.0;
+
+    PyObject* res = PyDict_New();
+    if (!res) { Py_DECREF(per_deal); return NULL; }
+    if (set_item_steal(res, "per_deal_scores", per_deal) < 0 ||
+        set_item_steal(res, "num_deals", PyLong_FromSsize_t(n_deals)) < 0 ||
+        set_item_steal(res, "num_games", PyLong_FromLong(total_games)) < 0 ||
+        set_item_steal(res, "winrate", PyFloat_FromDouble(wr)) < 0 ||
+        set_item_steal(res, "winrate_seat0", PyFloat_FromDouble(wr_s0)) < 0 ||
+        set_item_steal(res, "winrate_seat1", PyFloat_FromDouble(wr_s1)) < 0 ||
+        set_item_steal(res, "cap_rate", PyFloat_FromDouble(cap_rate)) < 0 ||
+        set_item_steal(res, "wins_s0", PyLong_FromLong(wins_s0)) < 0 ||
+        set_item_steal(res, "draws_s0", PyLong_FromLong(draws_s0)) < 0 ||
+        set_item_steal(res, "losses_s0", PyLong_FromLong(losses_s0)) < 0 ||
+        set_item_steal(res, "wins_s1", PyLong_FromLong(wins_s1)) < 0 ||
+        set_item_steal(res, "draws_s1", PyLong_FromLong(draws_s1)) < 0 ||
+        set_item_steal(res, "losses_s1", PyLong_FromLong(losses_s1)) < 0 ||
+        set_item_steal(res, "total_half_turns", PyLong_FromLong(total_half_turns)) < 0 ||
+        set_item_steal(res, "elapsed_sec", PyFloat_FromDouble(elapsed)) < 0) {
+        Py_DECREF(res);
+        return NULL;
+    }
+    return res;
+}
+
+static PyObject* py_vec_step_masked(PyObject* self, PyObject* args) {
+    (void)self;
+    unsigned long long handle_u = 0;
+    PyObject* mask_obj = NULL;
+    if (!PyArg_ParseTuple(args, "KO", &handle_u, &mask_obj)) return NULL;
+    VecEnv* vec = (VecEnv*)(uintptr_t)handle_u;
+    if (!vec || vec->num_envs <= 0) {
+        PyErr_SetString(PyExc_ValueError, "Invalid vec_env handle");
+        return NULL;
+    }
+
+    PyArrayObject* mask_arr = (PyArrayObject*)PyArray_FROM_OTF(mask_obj, NPY_UINT8, NPY_ARRAY_C_CONTIGUOUS);
+    if (!mask_arr) return NULL;
+    if (PyArray_NDIM(mask_arr) != 1 || PyArray_DIM(mask_arr, 0) != vec->num_envs) {
+        Py_DECREF(mask_arr);
+        PyErr_SetString(PyExc_ValueError, "active_mask must be 1D of length num_envs");
+        return NULL;
+    }
+
+    const uint8_t* mask = (const uint8_t*)PyArray_DATA(mask_arr);
+    for (int i = 0; i < vec->num_envs; i++) {
+        if (mask[i]) {
+            c_step(vec->envs[i]);
+        }
+    }
+    Py_DECREF(mask_arr);
+    Py_RETURN_NONE;
+}
+
+static PyObject* py_vec_get_turn_info(PyObject* self, PyObject* args) {
+    (void)self;
+    unsigned long long handle_u = 0;
+    if (!PyArg_ParseTuple(args, "K", &handle_u)) return NULL;
+    VecEnv* vec = (VecEnv*)(uintptr_t)handle_u;
+    if (!vec || vec->num_envs <= 0) {
+        PyErr_SetString(PyExc_ValueError, "Invalid vec_env handle");
+        return NULL;
+    }
+
+    npy_intp dims[1] = { vec->num_envs };
+    PyObject* cur_arr = PyArray_SimpleNew(1, dims, NPY_INT32);
+    PyObject* seat_arr = PyArray_SimpleNew(1, dims, NPY_INT32);
+    PyObject* done_arr = PyArray_SimpleNew(1, dims, NPY_UINT8);
+    if (!cur_arr || !seat_arr || !done_arr) {
+        Py_XDECREF(cur_arr);
+        Py_XDECREF(seat_arr);
+        Py_XDECREF(done_arr);
+        return NULL;
+    }
+
+    int32_t* cur_data = (int32_t*)PyArray_DATA((PyArrayObject*)cur_arr);
+    int32_t* seat_data = (int32_t*)PyArray_DATA((PyArrayObject*)seat_arr);
+    uint8_t* done_data = (uint8_t*)PyArray_DATA((PyArrayObject*)done_arr);
+    for (int i = 0; i < vec->num_envs; i++) {
+        const Splendor* env = vec->envs[i];
+        cur_data[i] = (int32_t)env->current_player;
+        seat_data[i] = (int32_t)env->learner_seat;
+        done_data[i] = (uint8_t)(env->done ? 1 : 0);
+    }
+
+    PyObject* tup = PyTuple_New(3);
+    if (!tup) {
+        Py_DECREF(cur_arr);
+        Py_DECREF(seat_arr);
+        Py_DECREF(done_arr);
+        return NULL;
+    }
+    PyTuple_SET_ITEM(tup, 0, cur_arr);
+    PyTuple_SET_ITEM(tup, 1, seat_arr);
+    PyTuple_SET_ITEM(tup, 2, done_arr);
+    return tup;
+}
+
+static PyObject* py_vec_reset_lanes(PyObject* self, PyObject* args) {
+    (void)self;
+    unsigned long long handle_u = 0;
+    PyObject* mask_obj = NULL;
+    PyObject* deals_obj = Py_None;
+    PyObject* seats_obj = Py_None;
+    if (!PyArg_ParseTuple(args, "KO|OO", &handle_u, &mask_obj, &deals_obj, &seats_obj)) return NULL;
+    VecEnv* vec = (VecEnv*)(uintptr_t)handle_u;
+    if (!vec || vec->num_envs <= 0) {
+        PyErr_SetString(PyExc_ValueError, "Invalid vec_env handle");
+        return NULL;
+    }
+
+    PyArrayObject* mask_arr = (PyArrayObject*)PyArray_FROM_OTF(mask_obj, NPY_UINT8, NPY_ARRAY_C_CONTIGUOUS);
+    if (!mask_arr) return NULL;
+    if (PyArray_NDIM(mask_arr) != 1 || PyArray_DIM(mask_arr, 0) != vec->num_envs) {
+        Py_DECREF(mask_arr);
+        PyErr_SetString(PyExc_ValueError, "reset_mask must be 1D of length num_envs");
+        return NULL;
+    }
+
+    PyObject* deals_fast = NULL;
+    PyObject* seats_fast = NULL;
+    uint64_t* deals_vals = NULL;
+    int* seats_vals = NULL;
+
+    if (deals_obj != Py_None) {
+        deals_fast = PySequence_Fast(deals_obj, "deal_seeds must be a sequence or None");
+        if (!deals_fast) { Py_DECREF(mask_arr); return NULL; }
+        if (PySequence_Fast_GET_SIZE(deals_fast) != vec->num_envs) {
+            Py_DECREF(deals_fast); Py_DECREF(mask_arr);
+            PyErr_SetString(PyExc_ValueError, "len(deal_seeds) must equal num_envs");
+            return NULL;
+        }
+        deals_vals = (uint64_t*)malloc((size_t)vec->num_envs * sizeof(uint64_t));
+        if (!deals_vals) { Py_DECREF(deals_fast); Py_DECREF(mask_arr); return PyErr_NoMemory(); }
+    }
+
+    if (seats_obj != Py_None) {
+        seats_fast = PySequence_Fast(seats_obj, "seats must be a sequence or None");
+        if (!seats_fast) {
+            free(deals_vals); Py_XDECREF(deals_fast); Py_DECREF(mask_arr);
+            return NULL;
+        }
+        if (PySequence_Fast_GET_SIZE(seats_fast) != vec->num_envs) {
+            free(deals_vals); Py_DECREF(seats_fast); Py_XDECREF(deals_fast); Py_DECREF(mask_arr);
+            PyErr_SetString(PyExc_ValueError, "len(seats) must equal num_envs");
+            return NULL;
+        }
+        seats_vals = (int*)malloc((size_t)vec->num_envs * sizeof(int));
+        if (!seats_vals) {
+            free(deals_vals); Py_DECREF(seats_fast); Py_XDECREF(deals_fast); Py_DECREF(mask_arr);
+            return PyErr_NoMemory();
+        }
+    }
+
+    const uint8_t* mask = (const uint8_t*)PyArray_DATA(mask_arr);
+    /* Validate all active entries before mutating any lane */
+    for (int i = 0; i < vec->num_envs; i++) {
+        if (!mask[i]) continue;
+        if (deals_fast) {
+            unsigned long long uv = PyLong_AsUnsignedLongLong(PySequence_Fast_GET_ITEM(deals_fast, i));
+            if (uv == (unsigned long long)-1 && PyErr_Occurred()) {
+                free(deals_vals); free(seats_vals);
+                Py_XDECREF(deals_fast); Py_XDECREF(seats_fast); Py_DECREF(mask_arr);
+                return NULL;
+            }
+            deals_vals[i] = (uint64_t)uv;
+        }
+        if (seats_fast) {
+            long sv = PyLong_AsLong(PySequence_Fast_GET_ITEM(seats_fast, i));
+            if (sv == -1 && PyErr_Occurred()) {
+                free(deals_vals); free(seats_vals);
+                Py_XDECREF(deals_fast); Py_XDECREF(seats_fast); Py_DECREF(mask_arr);
+                return NULL;
+            }
+            if (sv != 0 && sv != 1) {
+                free(deals_vals); free(seats_vals);
+                Py_XDECREF(deals_fast); Py_XDECREF(seats_fast); Py_DECREF(mask_arr);
+                PyErr_Format(PyExc_ValueError, "seats[%d]=%ld must be 0 or 1", i, sv);
+                return NULL;
+            }
+            seats_vals[i] = (int)sv;
+        }
+    }
+
+    for (int i = 0; i < vec->num_envs; i++) {
+        if (!mask[i]) continue;
+        Splendor* env = vec->envs[i];
+        if (env->rewards) env->rewards[0] = 0.0f;
+        if (env->terminals) env->terminals[0] = 0;
+        if (deals_vals) {
+            int seat = env->fixed_seat;
+            if (seats_vals) seat = seats_vals[i];
+            else if (env->seat_mode == SPLENDOR_SEAT_0) seat = 0;
+            else if (env->seat_mode == SPLENDOR_SEAT_1) seat = 1;
+            splendor_reset_deal(env, deals_vals[i], seat);
+        } else {
+            uint64_t next_deal = splendor_rng_next(&env->master_rng);
+            int seat = env->fixed_seat;
+            if (seats_vals) seat = seats_vals[i];
+            else if (env->seat_mode == SPLENDOR_SEAT_0) seat = 0;
+            else if (env->seat_mode == SPLENDOR_SEAT_1) seat = 1;
+            splendor_reset_deal(env, next_deal, seat);
+        }
+    }
+
+    free(deals_vals);
+    free(seats_vals);
+    Py_XDECREF(deals_fast);
+    Py_XDECREF(seats_fast);
+    Py_DECREF(mask_arr);
+    Py_RETURN_NONE;
 }

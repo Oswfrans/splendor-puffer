@@ -14,6 +14,10 @@ OPPONENT_MAP = {
     "random": 0,
     "greedy": 1,
     "mcts": 2,
+    "noble": 3,
+    "midrow": 4,
+    "toprow": 5,
+    "external": 6,
 }
 
 SEAT_MODE_MAP = {
@@ -133,6 +137,38 @@ class SplendorEnv(pufferlib.PufferEnv):
 
     def get_trace(self, env_id: int = 0) -> list[dict]:
         return binding.vec_get_trace(self.c_envs, int(env_id))
+
+    def step_masked(self, actions, active_mask):
+        mask_u8 = np.ascontiguousarray(active_mask, dtype=np.uint8)
+        if mask_u8.shape != (self.num_envs,):
+            raise ValueError(f"active_mask must have shape {(self.num_envs,)}, got {mask_u8.shape}")
+        self.actions[:] = actions
+        binding.vec_step_masked(self.c_envs, mask_u8)
+        return (
+            self.observations,
+            self.rewards,
+            self.terminals,
+            self.truncations,
+            [],
+        )
+
+    def get_turn_info(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        return binding.vec_get_turn_info(self.c_envs)
+
+    def reset_lanes(
+        self,
+        reset_mask,
+        deal_seeds: Sequence[int] | np.ndarray | None = None,
+        seats: Sequence[int] | np.ndarray | None = None,
+    ) -> np.ndarray:
+        mask_u8 = np.ascontiguousarray(reset_mask, dtype=np.uint8)
+        deals_list = None if deal_seeds is None else [int(x) for x in deal_seeds]
+        seats_list = None if seats is None else [int(x) for x in seats]
+        binding.vec_reset_lanes(self.c_envs, mask_u8, deals_list, seats_list)
+        return self.observations
+
+    def flush_log(self) -> dict:
+        return binding.vec_log(self.c_envs)
 
     def mcts_action(
         self,
