@@ -41,7 +41,7 @@ from wrapper import (
     state_dict_sha256,
 )
 
-# Challenger 2: Tuned PPO + anti-stall potential progress shaping (MUTABLE)
+# Round 2 Trial 1: CPU thread tuning + annealed anti-stall shaping (MUTABLE)
 TRAIN_CONFIG: dict[str, Any] = {
     "opponent": "greedy",
     "seat_mode": "balanced",
@@ -51,6 +51,7 @@ TRAIN_CONFIG: dict[str, Any] = {
     "envs_per_worker": 64,
     "log_interval": 128,
     "device": "cpu",
+    "torch_num_threads": 8,
     "optimizer": "adam",
     "learning_rate": 5e-4,
     "anneal_lr": True,
@@ -73,7 +74,7 @@ TRAIN_CONFIG: dict[str, Any] = {
     "vtrace_c_clip": 1.0,
     "prio_alpha": 0.0,
     "prio_beta0": 1.0,
-    "total_timesteps": 6_000_000,
+    "total_timesteps": 5_000_000,
     "checkpoint_interval": 10_000,
     "precision": "float32",
     "compile": False,
@@ -82,20 +83,25 @@ TRAIN_CONFIG: dict[str, Any] = {
     "cpu_offload": False,
     "torch_deterministic": True,
     "use_rnn": False,
-    # Shaping weights (applied only to non-terminal transitions in rollout buffer)
+    # Shaping weights (applied only to non-terminal transitions in rollout buffer, annealed over budget)
     "shape_pts_diff": 0.05,
     "shape_cards": 0.02,
     "shape_step_cost": -0.002,
+    "shape_min_scale": 0.15,
 }
 
 
-def apply_progress_shaping(trainer: Any, cfg: dict[str, Any]) -> None:
+def apply_progress_shaping(trainer: Any, cfg: dict[str, Any], progress: float = 0.0) -> None:
     """Add terminal-compatible progress shaping + anti-stall step cost to rollout rewards."""
     pts_w = float(cfg.get("shape_pts_diff", 0.0))
     cards_w = float(cfg.get("shape_cards", 0.0))
     step_c = float(cfg.get("shape_step_cost", 0.0))
     if pts_w == 0.0 and cards_w == 0.0 and step_c == 0.0:
         return
+    min_scale = float(cfg.get("shape_min_scale", 1.0))
+    frac = max(0.0, min(1.0, float(progress)))
+    scale = 1.0 - frac * (1.0 - min_scale)
+
     obs = trainer.observations  # (segments, horizon, 320)
     terms = trainer.terminals   # (segments, horizon)
     if obs.shape[1] < 2:
@@ -109,7 +115,7 @@ def apply_progress_shaping(trainer: Any, cfg: dict[str, Any]) -> None:
 
     delta_pts = pts_diff[:, 1:] - pts_diff[:, :-1]
     delta_cards = self_cards[:, 1:] - self_cards[:, :-1]
-    shaping = non_term * (pts_w * delta_pts + cards_w * delta_cards + step_c)
+    shaping = non_term * scale * (pts_w * delta_pts + cards_w * delta_cards + step_c)
     trainer.rewards[:, 1:] += shaping.to(trainer.rewards.device)
 
 
@@ -218,6 +224,8 @@ def run_training(
     if total_timesteps is not None:
         cfg["total_timesteps"] = int(total_timesteps)
 
+    if "torch_num_threads" in cfg and cfg["torch_num_threads"]:
+        torch.set_num_threads(int(cfg["torch_num_threads"]))
     set_all_seeds(seed)
     vecenv = make_vecenv(cfg, seed)
     obs_dim = int(vecenv.single_observation_space.shape[0])
@@ -272,7 +280,8 @@ def run_training(
             if updates == 0:
                 ratio_check = assert_ppo_ratio_unity(trainer, tol=1e-5)
 
-            apply_progress_shaping(trainer, cfg)
+            progress = min(1.0, (time.monotonic() - t_start) / max(budget_sec, 1e-6))
+            apply_progress_shaping(trainer, cfg, progress=progress)
             logs = trainer.train()
             updates += 1
 
