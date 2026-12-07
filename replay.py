@@ -348,8 +348,9 @@ function render() {
   ).join("");
 
   document.getElementById("traceLog").innerHTML = (DATA.trace || []).map((tr, i) => {
-    const who = tr.seat === DATA.seat ? esc(DATA.label) : esc(DATA.opponent) + "Bot";
-    return `<div class="log-item">#${i} [S${tr.seat} ${who}] ${esc(tr.action_text || tr.action)}</div>`;
+    const p = tr.player !== undefined ? tr.player : tr.seat;
+    const who = p === DATA.seat ? esc(DATA.label) : esc(DATA.opponent) + "Bot";
+    return `<div class="log-item">#${i} [S${p} ${who}] ${esc(tr.action_text || tr.action)}</div>`;
   }).join("");
 }
 

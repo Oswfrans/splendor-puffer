@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import sys
 import time
 import types
 from pathlib import Path
@@ -76,7 +77,9 @@ def get_deal_seeds(split: str, num_deals: int) -> list[int]:
 
 
 def _load_policy_module_from_source(source: str, label: str) -> types.ModuleType:
-    mod = types.ModuleType(f"_splendor_policy_snapshot_{abs(hash(label))}")
+    mod_name = f"_splendor_policy_snapshot_{abs(hash(label))}"
+    mod = types.ModuleType(mod_name)
+    sys.modules[mod_name] = mod
     exec(compile(source, f"<ckpt:{label}>", "exec"), mod.__dict__)
     return mod
 

@@ -17,6 +17,7 @@ import csv
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -189,6 +190,10 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", args.trial_id) or args.trial_id in (".", ".."):
+        raise ValueError(
+            f"Invalid --trial-id {args.trial_id!r}: must match [A-Za-z0-9._-]+ and not be '.' or '..'."
+        )
     trial_dir = args.runs_dir / args.trial_id
     if trial_dir.exists():
         if not args.overwrite:
