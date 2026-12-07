@@ -41,7 +41,7 @@ from wrapper import (
     state_dict_sha256,
 )
 
-# Pure terminal win/loss PPO baseline hyperparameters (MUTABLE)
+# Challenger 2: Tuned PPO + anti-stall potential progress shaping (MUTABLE)
 TRAIN_CONFIG: dict[str, Any] = {
     "opponent": "greedy",
     "seat_mode": "balanced",
@@ -52,28 +52,28 @@ TRAIN_CONFIG: dict[str, Any] = {
     "log_interval": 128,
     "device": "cpu",
     "optimizer": "adam",
-    "learning_rate": 3e-4,
+    "learning_rate": 5e-4,
     "anneal_lr": True,
-    "gamma": 0.995,
+    "gamma": 0.99,
     "gae_lambda": 0.95,
-    "update_epochs": 2,
+    "update_epochs": 3,
     "clip_coef": 0.2,
     "vf_coef": 0.5,
     "vf_clip_coef": 0.2,
     "max_grad_norm": 0.5,
-    "ent_coef": 0.01,
+    "ent_coef": 0.015,
     "adam_beta1": 0.9,
     "adam_beta2": 0.999,
     "adam_eps": 1e-5,
     "batch_size": 4096,
-    "minibatch_size": 1024,
+    "minibatch_size": 512,
     "max_minibatch_size": 4096,
     "bptt_horizon": 64,
     "vtrace_rho_clip": 1.0,
     "vtrace_c_clip": 1.0,
     "prio_alpha": 0.0,
     "prio_beta0": 1.0,
-    "total_timesteps": 10_000_000,
+    "total_timesteps": 6_000_000,
     "checkpoint_interval": 10_000,
     "precision": "float32",
     "compile": False,
@@ -82,7 +82,35 @@ TRAIN_CONFIG: dict[str, Any] = {
     "cpu_offload": False,
     "torch_deterministic": True,
     "use_rnn": False,
+    # Shaping weights (applied only to non-terminal transitions in rollout buffer)
+    "shape_pts_diff": 0.05,
+    "shape_cards": 0.02,
+    "shape_step_cost": -0.002,
 }
+
+
+def apply_progress_shaping(trainer: Any, cfg: dict[str, Any]) -> None:
+    """Add terminal-compatible progress shaping + anti-stall step cost to rollout rewards."""
+    pts_w = float(cfg.get("shape_pts_diff", 0.0))
+    cards_w = float(cfg.get("shape_cards", 0.0))
+    step_c = float(cfg.get("shape_step_cost", 0.0))
+    if pts_w == 0.0 and cards_w == 0.0 and step_c == 0.0:
+        return
+    obs = trainer.observations  # (segments, horizon, 320)
+    terms = trainer.terminals   # (segments, horizon)
+    if obs.shape[1] < 2:
+        return
+    # Non-terminal mask for transitions (t-1 -> t)
+    non_term = 1.0 - terms[:, 1:]
+    self_pts = obs[:, :, 179] * 15.0
+    opp_pts = obs[:, :, 228] * 15.0
+    pts_diff = self_pts - opp_pts
+    self_cards = obs[:, :, 180] * 20.0
+
+    delta_pts = pts_diff[:, 1:] - pts_diff[:, :-1]
+    delta_cards = self_cards[:, 1:] - self_cards[:, :-1]
+    shaping = non_term * (pts_w * delta_pts + cards_w * delta_cards + step_c)
+    trainer.rewards[:, 1:] += shaping.to(trainer.rewards.device)
 
 
 def set_all_seeds(seed: int) -> None:
@@ -244,6 +272,7 @@ def run_training(
             if updates == 0:
                 ratio_check = assert_ppo_ratio_unity(trainer, tol=1e-5)
 
+            apply_progress_shaping(trainer, cfg)
             logs = trainer.train()
             updates += 1
 
