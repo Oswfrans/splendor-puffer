@@ -27,6 +27,12 @@ static PyObject* py_bot_vs_bot_match(PyObject* self, PyObject* args);
 static PyObject* py_vec_step_masked(PyObject* self, PyObject* args);
 static PyObject* py_vec_get_turn_info(PyObject* self, PyObject* args);
 static PyObject* py_vec_reset_lanes(PyObject* self, PyObject* args);
+static PyObject* py_puct_create(PyObject* self, PyObject* args);
+static PyObject* py_puct_begin(PyObject* self, PyObject* args);
+static PyObject* py_puct_select_leaves(PyObject* self, PyObject* args);
+static PyObject* py_puct_backup(PyObject* self, PyObject* args);
+static PyObject* py_puct_best_actions(PyObject* self, PyObject* args);
+static PyObject* py_puct_destroy(PyObject* self, PyObject* args);
 
 #define MY_METHODS \
     {"vec_reset_seed", py_vec_reset_seed, METH_VARARGS, "Deterministic vec reset with seed"}, \
@@ -49,7 +55,13 @@ static PyObject* py_vec_reset_lanes(PyObject* self, PyObject* args);
     {"bot_vs_bot_match", py_bot_vs_bot_match, METH_VARARGS, "Run paired seat-swapped match between any two built-in C bots"}, \
     {"vec_step_masked", py_vec_step_masked, METH_VARARGS, "Step only lanes where active_mask[i] != 0"}, \
     {"vec_get_turn_info", py_vec_get_turn_info, METH_VARARGS, "Return (current_players_i32, learner_seats_i32, dones_u8)"}, \
-    {"vec_reset_lanes", py_vec_reset_lanes, METH_VARARGS, "Reset only lanes where reset_mask[i] != 0"}
+    {"vec_reset_lanes", py_vec_reset_lanes, METH_VARARGS, "Reset only lanes where reset_mask[i] != 0"}, \
+    {"puct_create", py_puct_create, METH_VARARGS, "Allocate batched SO-ISMCTS PUCT trees"}, \
+    {"puct_begin", py_puct_begin, METH_VARARGS, "Initialize PUCT roots for active lanes"}, \
+    {"puct_select_leaves", py_puct_select_leaves, METH_VARARGS, "Run 1 PUCT selection pass per active lane and write leaf obs"}, \
+    {"puct_backup", py_puct_backup, METH_VARARGS, "Populate leaf priors and backpropagate neural values"}, \
+    {"puct_best_actions", py_puct_best_actions, METH_VARARGS, "Write highest-visit legal root actions"}, \
+    {"puct_destroy", py_puct_destroy, METH_VARARGS, "Free batched PUCT trees"}
 
 #include "env_binding.h"
 
@@ -1333,5 +1345,254 @@ static PyObject* py_vec_reset_lanes(PyObject* self, PyObject* args) {
     Py_XDECREF(deals_fast);
     Py_XDECREF(seats_fast);
     Py_DECREF(mask_arr);
+    Py_RETURN_NONE;
+}
+
+/* --- Batched SO-ISMCTS PUCT Python Bindings --- */
+
+static PyObject* py_puct_create(PyObject* self, PyObject* args) {
+    (void)self;
+    int num_envs = 0;
+    int max_sims = 0;
+    if (!PyArg_ParseTuple(args, "ii", &num_envs, &max_sims)) return NULL;
+    if (num_envs < 1 || num_envs > 4096) {
+        PyErr_SetString(PyExc_ValueError, "num_envs must be in [1, 4096]");
+        return NULL;
+    }
+    if (max_sims < 1 || max_sims > 4096) {
+        PyErr_SetString(PyExc_ValueError, "max_sims must be in [1, 4096]");
+        return NULL;
+    }
+
+    SplendorPuctBatch* batch = (SplendorPuctBatch*)calloc(1, sizeof(SplendorPuctBatch));
+    if (!batch) return PyErr_NoMemory();
+    batch->num_envs = num_envs;
+    batch->max_sims = max_sims;
+    batch->lanes = (SplendorPuctLane*)calloc((size_t)num_envs, sizeof(SplendorPuctLane));
+    if (!batch->lanes) {
+        free(batch);
+        return PyErr_NoMemory();
+    }
+
+    int max_nodes = max_sims + 1;
+    for (int i = 0; i < num_envs; i++) {
+        batch->lanes[i].nodes = (SplendorMctsNode*)malloc((size_t)max_nodes * sizeof(SplendorMctsNode));
+        if (!batch->lanes[i].nodes) {
+            for (int j = 0; j < i; j++) free(batch->lanes[j].nodes);
+            free(batch->lanes);
+            free(batch);
+            return PyErr_NoMemory();
+        }
+        batch->lanes[i].max_nodes = max_nodes;
+    }
+
+    return PyLong_FromVoidPtr(batch);
+}
+
+static PyObject* py_puct_begin(PyObject* self, PyObject* args) {
+    (void)self;
+    unsigned long long puct_u = 0;
+    unsigned long long vec_u = 0;
+    PyObject* mask_obj = NULL;
+    int sims = 0;
+    float c_puct = 1.5f;
+    PyObject* seeds_obj = NULL;
+    if (!PyArg_ParseTuple(args, "KKOifO", &puct_u, &vec_u, &mask_obj, &sims, &c_puct, &seeds_obj)) return NULL;
+
+    SplendorPuctBatch* batch = (SplendorPuctBatch*)(uintptr_t)puct_u;
+    VecEnv* vec = (VecEnv*)(uintptr_t)vec_u;
+    if (!batch || !vec || vec->num_envs != batch->num_envs) {
+        PyErr_SetString(PyExc_ValueError, "Invalid handle or num_envs mismatch");
+        return NULL;
+    }
+    if (sims < 1 || sims > batch->max_sims) {
+        PyErr_Format(PyExc_ValueError, "sims=%d must be in [1, %d]", sims, batch->max_sims);
+        return NULL;
+    }
+    if (!isfinite(c_puct) || c_puct < 0.0f) {
+        PyErr_SetString(PyExc_ValueError, "c_puct must be finite and >= 0");
+        return NULL;
+    }
+
+    PyArrayObject* mask_arr = (PyArrayObject*)PyArray_FROM_OTF(mask_obj, NPY_UINT8, NPY_ARRAY_C_CONTIGUOUS);
+    if (!mask_arr) return NULL;
+    if (PyArray_NDIM(mask_arr) != 1 || PyArray_DIM(mask_arr, 0) != batch->num_envs) {
+        Py_DECREF(mask_arr);
+        PyErr_SetString(PyExc_ValueError, "active_mask must be 1D of length num_envs");
+        return NULL;
+    }
+
+    PyArrayObject* seeds_arr = (PyArrayObject*)PyArray_FROM_OTF(seeds_obj, NPY_UINT64, NPY_ARRAY_C_CONTIGUOUS);
+    if (!seeds_arr) {
+        Py_DECREF(mask_arr);
+        return NULL;
+    }
+    if (PyArray_NDIM(seeds_arr) != 1 || PyArray_DIM(seeds_arr, 0) != batch->num_envs) {
+        Py_DECREF(seeds_arr);
+        Py_DECREF(mask_arr);
+        PyErr_SetString(PyExc_ValueError, "seeds must be 1D uint64 of length num_envs");
+        return NULL;
+    }
+
+    const uint8_t* mask = (const uint8_t*)PyArray_DATA(mask_arr);
+    const uint64_t* seeds = (const uint64_t*)PyArray_DATA(seeds_arr);
+    for (int i = 0; i < batch->num_envs; i++) {
+        SplendorPuctLane* lane = &batch->lanes[i];
+        lane->active = 0;
+        lane->need_eval = 0;
+        lane->num_nodes = 0;
+        lane->path_len = 0;
+        if (mask[i]) {
+            splendor_puct_lane_begin(lane, vec->envs[i], c_puct, seeds[i]);
+        }
+    }
+
+    Py_DECREF(seeds_arr);
+    Py_DECREF(mask_arr);
+    Py_RETURN_NONE;
+}
+
+static PyObject* py_puct_select_leaves(PyObject* self, PyObject* args) {
+    (void)self;
+    unsigned long long puct_u = 0;
+    unsigned long long vec_u = 0;
+    PyObject* obs_obj = NULL;
+    PyObject* need_obj = NULL;
+    if (!PyArg_ParseTuple(args, "KKOO", &puct_u, &vec_u, &obs_obj, &need_obj)) return NULL;
+
+    SplendorPuctBatch* batch = (SplendorPuctBatch*)(uintptr_t)puct_u;
+    VecEnv* vec = (VecEnv*)(uintptr_t)vec_u;
+    if (!batch || !vec || vec->num_envs != batch->num_envs) {
+        PyErr_SetString(PyExc_ValueError, "Invalid handle or num_envs mismatch");
+        return NULL;
+    }
+
+    if (!PyArray_Check(obs_obj) || !PyArray_Check(need_obj)) {
+        PyErr_SetString(PyExc_TypeError, "obs_out and need_eval must be NumPy arrays");
+        return NULL;
+    }
+    PyArrayObject* obs_arr = (PyArrayObject*)obs_obj;
+    PyArrayObject* need_arr = (PyArrayObject*)need_obj;
+    if (!PyArray_ISCONTIGUOUS(obs_arr) || PyArray_TYPE(obs_arr) != NPY_FLOAT32 ||
+        PyArray_NDIM(obs_arr) != 2 || PyArray_DIM(obs_arr, 0) != batch->num_envs ||
+        PyArray_DIM(obs_arr, 1) != SPLENDOR_OBS_DIM) {
+        PyErr_SetString(PyExc_ValueError, "obs_out must be contiguous float32 of shape (num_envs, 320)");
+        return NULL;
+    }
+    if (!PyArray_ISCONTIGUOUS(need_arr) || PyArray_TYPE(need_arr) != NPY_UINT8 ||
+        PyArray_NDIM(need_arr) != 1 || PyArray_DIM(need_arr, 0) != batch->num_envs) {
+        PyErr_SetString(PyExc_ValueError, "need_eval must be contiguous uint8 of shape (num_envs,)");
+        return NULL;
+    }
+
+    float* obs_data = (float*)PyArray_DATA(obs_arr);
+    uint8_t* need_data = (uint8_t*)PyArray_DATA(need_arr);
+    int eval_count = 0;
+    for (int i = 0; i < batch->num_envs; i++) {
+        splendor_puct_lane_select(
+            &batch->lanes[i],
+            vec->envs[i],
+            obs_data + (size_t)i * SPLENDOR_OBS_DIM,
+            &need_data[i]
+        );
+        if (need_data[i]) eval_count++;
+    }
+    return PyLong_FromLong(eval_count);
+}
+
+static PyObject* py_puct_backup(PyObject* self, PyObject* args) {
+    (void)self;
+    unsigned long long puct_u = 0;
+    PyObject* priors_obj = NULL;
+    PyObject* values_obj = NULL;
+    if (!PyArg_ParseTuple(args, "KOO", &puct_u, &priors_obj, &values_obj)) return NULL;
+
+    SplendorPuctBatch* batch = (SplendorPuctBatch*)(uintptr_t)puct_u;
+    if (!batch) {
+        PyErr_SetString(PyExc_ValueError, "Invalid puct handle");
+        return NULL;
+    }
+
+    PyArrayObject* priors_arr = (PyArrayObject*)PyArray_FROM_OTF(priors_obj, NPY_FLOAT32, NPY_ARRAY_C_CONTIGUOUS);
+    if (!priors_arr) return NULL;
+    if (PyArray_NDIM(priors_arr) != 2 || PyArray_DIM(priors_arr, 0) != batch->num_envs ||
+        PyArray_DIM(priors_arr, 1) != SPLENDOR_NUM_ACTIONS) {
+        Py_DECREF(priors_arr);
+        PyErr_SetString(PyExc_ValueError, "priors must be float32 of shape (num_envs, 67)");
+        return NULL;
+    }
+
+    PyArrayObject* values_arr = (PyArrayObject*)PyArray_FROM_OTF(values_obj, NPY_FLOAT32, NPY_ARRAY_C_CONTIGUOUS);
+    if (!values_arr) {
+        Py_DECREF(priors_arr);
+        return NULL;
+    }
+    if (PyArray_NDIM(values_arr) != 1 || PyArray_DIM(values_arr, 0) != batch->num_envs) {
+        Py_DECREF(values_arr);
+        Py_DECREF(priors_arr);
+        PyErr_SetString(PyExc_ValueError, "values must be 1D float32 of shape (num_envs,)");
+        return NULL;
+    }
+
+    const float* priors_data = (const float*)PyArray_DATA(priors_arr);
+    const float* values_data = (const float*)PyArray_DATA(values_arr);
+    for (int i = 0; i < batch->num_envs; i++) {
+        splendor_puct_lane_backup(
+            &batch->lanes[i],
+            priors_data + (size_t)i * SPLENDOR_NUM_ACTIONS,
+            values_data[i]
+        );
+    }
+
+    Py_DECREF(values_arr);
+    Py_DECREF(priors_arr);
+    Py_RETURN_NONE;
+}
+
+static PyObject* py_puct_best_actions(PyObject* self, PyObject* args) {
+    (void)self;
+    unsigned long long puct_u = 0;
+    PyObject* act_obj = NULL;
+    if (!PyArg_ParseTuple(args, "KO", &puct_u, &act_obj)) return NULL;
+
+    SplendorPuctBatch* batch = (SplendorPuctBatch*)(uintptr_t)puct_u;
+    if (!batch) {
+        PyErr_SetString(PyExc_ValueError, "Invalid puct handle");
+        return NULL;
+    }
+    if (!PyArray_Check(act_obj)) {
+        PyErr_SetString(PyExc_TypeError, "actions_out must be a NumPy array");
+        return NULL;
+    }
+    PyArrayObject* act_arr = (PyArrayObject*)act_obj;
+    if (!PyArray_ISCONTIGUOUS(act_arr) || PyArray_TYPE(act_arr) != NPY_INT32 ||
+        PyArray_NDIM(act_arr) != 1 || PyArray_DIM(act_arr, 0) != batch->num_envs) {
+        PyErr_SetString(PyExc_ValueError, "actions_out must be contiguous int32 of shape (num_envs,)");
+        return NULL;
+    }
+
+    int32_t* act_data = (int32_t*)PyArray_DATA(act_arr);
+    for (int i = 0; i < batch->num_envs; i++) {
+        if (batch->lanes[i].active) {
+            act_data[i] = (int32_t)splendor_puct_lane_best_action(&batch->lanes[i]);
+        }
+    }
+    Py_RETURN_NONE;
+}
+
+static PyObject* py_puct_destroy(PyObject* self, PyObject* args) {
+    (void)self;
+    unsigned long long puct_u = 0;
+    if (!PyArg_ParseTuple(args, "K", &puct_u)) return NULL;
+    SplendorPuctBatch* batch = (SplendorPuctBatch*)(uintptr_t)puct_u;
+    if (batch) {
+        if (batch->lanes) {
+            for (int i = 0; i < batch->num_envs; i++) {
+                free(batch->lanes[i].nodes);
+            }
+            free(batch->lanes);
+        }
+        free(batch);
+    }
     Py_RETURN_NONE;
 }

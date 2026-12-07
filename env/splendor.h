@@ -1319,6 +1319,251 @@ static int splendor_mcts_bot(const Splendor* env, int sims, uint64_t* rng) {
     return best_a;
 }
 
+/* --- Batched SO-ISMCTS PUCT Tree Stepper (for Neural-Guided PUCT) --- */
+
+typedef struct {
+    SplendorMctsNode* nodes;
+    int num_nodes;
+    int max_nodes;
+    int active;
+    int root_player;
+    int first_legal;
+    int single_legal;
+    uint8_t root_legal[SPLENDOR_NUM_ACTIONS];
+    uint64_t rng;
+    float c_puct;
+
+    int need_eval;
+    int leaf_node;
+    int leaf_player;
+    uint8_t leaf_legal[SPLENDOR_NUM_ACTIONS];
+    int path_len;
+    int path[64];
+} SplendorPuctLane;
+
+typedef struct {
+    int num_envs;
+    int max_sims;
+    SplendorPuctLane* lanes;
+} SplendorPuctBatch;
+
+static void splendor_puct_init_empty_node(SplendorMctsNode* node, int8_t mover) {
+    node->visits = 0;
+    node->value_sum = 0.0f;
+    node->mover = mover;
+    node->expanded = 1;
+    memset(node->priors, 0, sizeof(node->priors));
+    for (int a = 0; a < SPLENDOR_NUM_ACTIONS; a++) node->children[a] = -1;
+}
+
+static void splendor_puct_backprop(SplendorPuctLane* lane, float v_root) {
+    for (int k = 0; k < lane->path_len; k++) {
+        SplendorMctsNode* n = &lane->nodes[lane->path[k]];
+        n->visits += 1;
+        n->value_sum += v_root;
+    }
+}
+
+static void splendor_puct_lane_begin(
+    SplendorPuctLane* lane,
+    const Splendor* env,
+    float c_puct,
+    uint64_t seed
+) {
+    lane->num_nodes = 0;
+    lane->need_eval = 0;
+    lane->path_len = 0;
+    lane->active = 1;
+    lane->root_player = env->current_player;
+    lane->rng = seed;
+    lane->c_puct = c_puct;
+
+    memcpy(lane->root_legal, env->legal_mask, SPLENDOR_NUM_ACTIONS);
+    int cnt = 0;
+    int first = 66;
+    for (int a = 0; a < SPLENDOR_NUM_ACTIONS; a++) {
+        if (lane->root_legal[a]) {
+            if (cnt == 0) first = a;
+            cnt++;
+        }
+    }
+    lane->first_legal = first;
+    lane->single_legal = (cnt <= 1 || env->done) ? 1 : 0;
+}
+
+static void splendor_puct_lane_select(
+    SplendorPuctLane* lane,
+    const Splendor* env,
+    float* obs_out,
+    uint8_t* need_eval_out
+) {
+    lane->need_eval = 0;
+    *need_eval_out = 0;
+    if (!lane->active || lane->single_legal) return;
+
+    /* First call: expand root node 0 and request neural net evaluation */
+    if (lane->num_nodes == 0) {
+        splendor_puct_init_empty_node(&lane->nodes[0], env->current_player);
+        lane->num_nodes = 1;
+        lane->path[0] = 0;
+        lane->path_len = 1;
+
+        if (env->done) {
+            splendor_puct_backprop(lane, splendor_terminal_value(env, lane->root_player));
+            return;
+        }
+        lane->leaf_node = 0;
+        lane->leaf_player = env->current_player;
+        memcpy(lane->leaf_legal, env->legal_mask, SPLENDOR_NUM_ACTIONS);
+        splendor_write_obs_for_player(env, env->current_player, obs_out);
+        lane->need_eval = 1;
+        *need_eval_out = 1;
+        return;
+    }
+
+    /* Normal SO-ISMCTS selection pass with fresh observation-limited determinization */
+    Splendor sim;
+    splendor_determinize_for_player(env, lane->root_player, &lane->rng, &sim);
+
+    int node_idx = 0;
+    lane->path_len = 0;
+    lane->path[lane->path_len++] = 0;
+
+    int expanded_leaf = 0;
+    while (!sim.done && lane->path_len < 63) {
+        splendor_compute_legal_mask(&sim);
+        SplendorMctsNode* node = &lane->nodes[node_idx];
+        float sqrt_parent = sqrtf((float)(node->visits + 1));
+        float sign = (sim.current_player == lane->root_player) ? 1.0f : -1.0f;
+
+        int best_a = -1;
+        float best_score = -1e9f;
+        for (int a = 0; a < SPLENDOR_NUM_ACTIONS; a++) {
+            if (!sim.legal_mask[a]) continue;
+            int16_t cidx = node->children[a];
+            float q = 0.0f;
+            float n_child = 0.0f;
+            if (cidx >= 0) {
+                const SplendorMctsNode* ch = &lane->nodes[cidx];
+                n_child = (float)ch->visits;
+                if (ch->visits > 0) q = sign * (ch->value_sum / n_child);
+            }
+            float p_a = node->priors[a];
+            if (p_a < 1e-4f) p_a = 1e-4f;
+            float u = lane->c_puct * p_a * sqrt_parent / (1.0f + n_child);
+            float score = q + u;
+            if (score > best_score) {
+                best_score = score;
+                best_a = a;
+            }
+        }
+        if (best_a < 0) break;
+
+        splendor_apply_action(&sim, best_a);
+
+        if (node->children[best_a] < 0) {
+            if (lane->num_nodes < lane->max_nodes) {
+                int new_idx = lane->num_nodes++;
+                splendor_puct_init_empty_node(&lane->nodes[new_idx], sim.current_player);
+                node->children[best_a] = (int16_t)new_idx;
+                lane->path[lane->path_len++] = new_idx;
+                expanded_leaf = 1;
+                if (sim.done) {
+                    splendor_puct_backprop(lane, splendor_terminal_value(&sim, lane->root_player));
+                } else {
+                    splendor_compute_legal_mask(&sim);
+                    lane->leaf_node = new_idx;
+                    lane->leaf_player = sim.current_player;
+                    memcpy(lane->leaf_legal, sim.legal_mask, SPLENDOR_NUM_ACTIONS);
+                    splendor_write_obs_for_player(&sim, sim.current_player, obs_out);
+                    lane->need_eval = 1;
+                    *need_eval_out = 1;
+                }
+            } else {
+                splendor_puct_backprop(lane, splendor_eval_leaf(&sim, lane->root_player));
+                expanded_leaf = 1;
+            }
+            break;
+        } else {
+            node_idx = node->children[best_a];
+            lane->path[lane->path_len++] = node_idx;
+        }
+    }
+
+    if (!expanded_leaf) {
+        float val = sim.done
+            ? splendor_terminal_value(&sim, lane->root_player)
+            : splendor_eval_leaf(&sim, lane->root_player);
+        splendor_puct_backprop(lane, val);
+    }
+}
+
+static void splendor_puct_lane_backup(
+    SplendorPuctLane* lane,
+    const float* priors_in,
+    float value_in
+) {
+    if (!lane->active || !lane->need_eval) return;
+
+    SplendorMctsNode* leaf = &lane->nodes[lane->leaf_node];
+    float sum = 0.0f;
+    int legal_cnt = 0;
+    for (int a = 0; a < SPLENDOR_NUM_ACTIONS; a++) {
+        if (lane->leaf_legal[a]) {
+            float p = priors_in[a];
+            if (!(p > 0.0f) || !isfinite(p)) p = 0.0f;
+            leaf->priors[a] = p;
+            sum += p;
+            legal_cnt++;
+        } else {
+            leaf->priors[a] = 0.0f;
+        }
+    }
+    if (sum > 0.0f) {
+        float inv = 1.0f / sum;
+        for (int a = 0; a < SPLENDOR_NUM_ACTIONS; a++) leaf->priors[a] *= inv;
+    } else if (legal_cnt > 0) {
+        float inv = 1.0f / (float)legal_cnt;
+        for (int a = 0; a < SPLENDOR_NUM_ACTIONS; a++) {
+            leaf->priors[a] = lane->leaf_legal[a] ? inv : 0.0f;
+        }
+    }
+
+    float v = isfinite(value_in) ? value_in : 0.0f;
+    if (v > 1.0f) v = 1.0f;
+    if (v < -1.0f) v = -1.0f;
+    float v_root = (lane->leaf_player == lane->root_player) ? v : -v;
+    splendor_puct_backprop(lane, v_root);
+    lane->need_eval = 0;
+}
+
+static int splendor_puct_lane_best_action(const SplendorPuctLane* lane) {
+    if (!lane->active) return 66;
+    if (lane->single_legal || lane->num_nodes == 0) return lane->first_legal;
+
+    const SplendorMctsNode* root = &lane->nodes[0];
+    int best_a = lane->first_legal;
+    int32_t best_v = -1;
+    float best_q = -1e9f;
+    float best_p = -1.0f;
+    for (int a = 0; a < SPLENDOR_NUM_ACTIONS; a++) {
+        if (!lane->root_legal[a]) continue;
+        int16_t cidx = root->children[a];
+        int32_t v = (cidx >= 0) ? lane->nodes[cidx].visits : 0;
+        float q = (v > 0) ? (lane->nodes[cidx].value_sum / (float)v) : -1e9f;
+        float p = root->priors[a];
+        if (v > best_v ||
+            (v == best_v && q > best_q) ||
+            (v == best_v && q == best_q && p > best_p)) {
+            best_v = v;
+            best_q = q;
+            best_p = p;
+            best_a = a;
+        }
+    }
+    return best_a;
+}
+
 static void splendor_finalize_episode(Splendor* env) {
     int s = env->learner_seat;
     int o = 1 - s;
