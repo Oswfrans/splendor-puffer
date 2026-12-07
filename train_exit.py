@@ -95,6 +95,7 @@ def generate_puct_games(
     batch_size: int = 64,
     dirichlet_alpha: float = 0.3,
     dirichlet_eps: float = 0.20,
+    pi_temp: float = 1.0,
     gen_seed: int = 50_000_000,
     device: str = "cpu",
 ) -> dict[str, np.ndarray]:
@@ -196,8 +197,8 @@ def generate_puct_games(
                         values_buf[idx] = vals_np
                         binding.puct_backup(puct_h, priors_buf, values_buf)
 
-            # Extract temperature=1.0 visit proportions as policy distillation target
-            binding.puct_root_policy(puct_h, pi_buf, 1.0)
+            # Extract visit proportions (temperature=pi_temp) as policy distillation target
+            binding.puct_root_policy(puct_h, pi_buf, float(pi_temp))
             binding.puct_root_values(puct_h, q_buf, visits_buf)
 
             # Record decision + sample move using turn-based temperature schedule
@@ -471,6 +472,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--scale-sims-gen", type=int, default=4, help="Gen at which to bump puct_sims")
     parser.add_argument("--scale-sims-to", type=int, default=96)
     parser.add_argument("--c-puct", type=float, default=1.5)
+    parser.add_argument("--pi-temp", type=float, default=1.0, help="Root policy target temperature")
+    parser.add_argument("--dirichlet-eps", type=float, default=0.20, help="Root Dirichlet noise epsilon")
     parser.add_argument("--window-gens", type=int, default=4)
     parser.add_argument("--max-buffer", type=int, default=800_000)
     parser.add_argument("--epochs", type=int, default=4)
@@ -524,6 +527,8 @@ def main() -> None:
                 num_games=args.games,
                 puct_sims=sims,
                 c_puct=args.c_puct,
+                dirichlet_eps=args.dirichlet_eps,
+                pi_temp=args.pi_temp,
                 gen_seed=gen_seed,
             )
             gen_sec = time.monotonic() - t0
@@ -586,7 +591,8 @@ def main() -> None:
         promoted = (wr_champ > 0.50) and (max_cap <= 0.01)
 
         puct_vs_champ_str = "NA"
-        if args.dev_puct_deals > 0 and (promoted or gen % 2 == 0):
+        puct_wr_val: float | None = None
+        if args.dev_puct_deals > 0 and (promoted or gen % 2 == 0 or args.policy_file is not None):
             p_res = eval_neural_puct_vs_policy(
                 cand_ckpt,
                 champ_ckpt,
@@ -596,7 +602,12 @@ def main() -> None:
                 split="dev",
                 num_deals=args.dev_puct_deals,
             )
-            puct_vs_champ_str = f"{p_res['winrate']:.4f}"
+            puct_wr_val = float(p_res["winrate"])
+            puct_vs_champ_str = f"{puct_wr_val:.4f}"
+
+        # Promote if raw beats champ OR (PUCT64 clearly beats champ >52% with raw >=48%) and cap<=1%
+        if not promoted and puct_wr_val is not None and puct_wr_val > 0.52 and wr_champ >= 0.48 and max_cap <= 0.01:
+            promoted = True
 
         if promoted:
             shutil.copy2(cand_ckpt, champ_ckpt)
