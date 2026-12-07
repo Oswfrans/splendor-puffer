@@ -127,6 +127,7 @@ def evaluate_opponent(
     device: str = "cpu",
     stochastic: bool = False,
     eval_seed: int = 0,
+    mcts_sims: int = 64,
 ) -> dict[str, Any]:
     """Run paired seat-swapped evaluation on all `deal_seeds` against `opponent`."""
     jobs: list[tuple[int, int]] = []
@@ -135,13 +136,16 @@ def evaluate_opponent(
         jobs.append((d, 1))
 
     n_lanes = min(batch_size, len(jobs))
-    env = SplendorEnv(
+    env_kwargs: dict[str, Any] = dict(
         num_envs=n_lanes,
         opponent=opponent,
         seat_mode="balanced",
         log_interval=100_000,
         auto_reset=True,
     )
+    if opponent == "mcts":
+        env_kwargs["mcts_sims"] = int(mcts_sims)
+    env = SplendorEnv(**env_kwargs)
     gen = torch.Generator(device=device).manual_seed(int(eval_seed)) if stochastic else None
 
     per_job: dict[tuple[int, int], dict[str, Any]] = {}
@@ -287,6 +291,7 @@ def evaluate_checkpoint(
     device: str = "cpu",
     stochastic: bool = False,
     eval_seed: int = 0,
+    mcts_sims: int = 64,
 ) -> dict[str, Any]:
     t0 = time.monotonic()
     deal_seeds = get_deal_seeds(split, num_deals)
@@ -308,10 +313,11 @@ def evaluate_checkpoint(
             device=device,
             stochastic=stochastic,
             eval_seed=eval_seed,
+            mcts_sims=mcts_sims,
         )
 
     eval_sec = time.monotonic() - t0
-    return {
+    report: dict[str, Any] = {
         "ckpt": str(ckpt_path),
         "state_sha256": state_sha,
         "split": split,
@@ -322,6 +328,9 @@ def evaluate_checkpoint(
         "eval_sec": round(eval_sec, 4),
         "opponents": results_by_opp,
     }
+    if "mcts" in opponents:
+        report["mcts_sims"] = int(mcts_sims)
+    return report
 
 
 def parse_args() -> argparse.Namespace:
@@ -329,7 +338,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--ckpt", type=Path, required=True, help="Candidate checkpoint path")
     parser.add_argument("--split", choices=["dev", "holdout"], default="dev")
     parser.add_argument("--num-deals", type=int, default=256)
-    parser.add_argument("--opponents", nargs="+", choices=["random", "greedy"], default=["random", "greedy"])
+    parser.add_argument("--opponents", nargs="+", choices=["random", "greedy", "mcts"], default=["random", "greedy"])
+    parser.add_argument("--include-mcts", action="store_true", default=False, help="Append mcts to opponents")
+    parser.add_argument("--mcts-sims", type=int, default=64, help="MCTS simulations per move when evaluating mcts")
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--device", type=str, default="cpu")
     parser.add_argument("--stochastic", action="store_true", default=False)
@@ -342,15 +353,19 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
+    opponents = list(args.opponents)
+    if args.include_mcts and "mcts" not in opponents:
+        opponents.append("mcts")
     report = evaluate_checkpoint(
         ckpt_path=args.ckpt,
         split=args.split,
         num_deals=args.num_deals,
-        opponents=tuple(args.opponents),
+        opponents=tuple(opponents),
         batch_size=args.batch_size,
         device=args.device,
         stochastic=args.stochastic,
         eval_seed=args.eval_seed,
+        mcts_sims=args.mcts_sims,
     )
 
     base_report: dict[str, Any] | None = None
@@ -369,16 +384,17 @@ def main() -> None:
             ckpt_path=args.baseline_ckpt,
             split=args.split,
             num_deals=args.num_deals,
-            opponents=tuple(args.opponents),
+            opponents=tuple(opponents),
             batch_size=args.batch_size,
             device=args.device,
             stochastic=args.stochastic,
             eval_seed=args.eval_seed,
+            mcts_sims=args.mcts_sims,
         )
 
     if base_report is not None:
         paired: dict[str, Any] = {}
-        for opp in args.opponents:
+        for opp in opponents:
             if opp in base_report.get("opponents", {}):
                 paired[opp] = compute_paired_comparison(
                     report["opponents"][opp], base_report["opponents"][opp]
@@ -392,18 +408,20 @@ def main() -> None:
         args.out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
     parts = [f"[EVAL {args.split}] deals={args.num_deals} sec={report['eval_sec']:.2f}"]
-    for opp in args.opponents:
+    for opp in opponents:
         r = report["opponents"][opp]
         parts.append(
             f"{opp}: wr={r['winrate']:.4f} (s0={r['seat0_winrate']:.4f}, s1={r['seat1_winrate']:.4f}, "
             f"cap={r['cap_rate']:.4f})"
         )
-    if "paired_vs_baseline" in report and "greedy" in report["paired_vs_baseline"]:
-        p = report["paired_vs_baseline"]["greedy"]
-        parts.append(
-            f"delta_greedy={p['paired_delta']:+.4f} ± {p['ci_95_half']:.4f} "
-            f"[{p['ci_95_low']:+.4f}, {p['ci_95_high']:+.4f}]"
-        )
+    if "paired_vs_baseline" in report:
+        for opp in ("greedy", "mcts"):
+            if opp in report["paired_vs_baseline"]:
+                p = report["paired_vs_baseline"][opp]
+                parts.append(
+                    f"delta_{opp}={p['paired_delta']:+.4f} ± {p['ci_95_half']:.4f} "
+                    f"[{p['ci_95_low']:+.4f}, {p['ci_95_high']:+.4f}]"
+                )
     print(" | ".join(parts))
 
 

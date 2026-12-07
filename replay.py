@@ -138,8 +138,14 @@ def record_match(
     deal_seed: int,
     seat: int,
     label: str = "Agent",
+    mcts_sims: int = 64,
 ) -> dict[str, Any]:
-    env = SplendorEnv(num_envs=1, opponent=opponent, seat_mode="balanced", auto_reset=False)
+    env_kwargs: dict[str, Any] = dict(
+        num_envs=1, opponent=opponent, seat_mode="balanced", auto_reset=False
+    )
+    if opponent == "mcts":
+        env_kwargs["mcts_sims"] = int(mcts_sims)
+    env = SplendorEnv(**env_kwargs)
     obs_dim = int(env.single_observation_space.shape[0])
 
     wrapped = None
@@ -380,7 +386,8 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Generate self-contained HTML/SVG Splendor replay.")
     parser.add_argument("--ckpt", type=Path, default=None, help="Policy checkpoint (omit for random legal player)")
     parser.add_argument("--label", type=str, default="Policy")
-    parser.add_argument("--opponent", choices=["greedy", "random"], default="greedy")
+    parser.add_argument("--opponent", choices=["greedy", "random", "mcts"], default="greedy")
+    parser.add_argument("--mcts-sims", type=int, default=64)
     parser.add_argument("--deal-seed", type=int, default=100_000)
     parser.add_argument("--seat", type=int, choices=[0, 1], default=0)
     parser.add_argument("--out", type=Path, required=True, help="Output HTML file path")
@@ -397,6 +404,7 @@ def main() -> None:
         deal_seed=args.deal_seed,
         seat=args.seat,
         label=label,
+        mcts_sims=args.mcts_sims,
     )
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(render_html(data), encoding="utf-8")
