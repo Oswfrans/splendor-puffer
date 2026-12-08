@@ -8,26 +8,29 @@
 #include <math.h>
 #include "splendor_cards.h"
 
-/* Splendor-Standard-Lite (2-player) pure C99 engine for PufferLib Ocean.
+/* Official Space Cowboys 2-player Splendor pure C99 engine for PufferLib Ocean.
  *
- * Rules contract ("Splendor-Standard-Lite"):
+ * Rules contract (100% official Space Cowboys 2P Splendor):
  * - 2 players, bank starts with 4 of each color (W,U,G,R,B) + 5 gold.
  * - 90 official Space Cowboys cards (40 T1, 30 T2, 20 T3), 4 face-up per tier.
  * - 3 random nobles drawn from the 10 official nobles.
  * - Take-1 single gem legal when <= 2 colors remain in bank.
  * - Take-2 distinct gems legal when < 3 colors remain in bank.
  * - Take-2 same color legal when bank[c] >= 4.
- * - Automatic minimal-gold payment (spend colored gems first, gold for shortfall).
- * - Automatic lowest-index eligible noble visit at end of turn (at most 1/turn).
- * - DISCARD sub-step when player holds >10 gems retains current player's turn.
+ * - PAY_GOLD sub-step (phase == 3): when buying a card with spare gold available,
+ *   player may substitute gold wildcards (70..74) for colored gems or confirm (75).
+ *   Card stays on board/hand until confirmed; fast-path skips PAY_GOLD when no spare gold.
+ * - PICK_NOBLE sub-step (phase == 2): when >=2 nobles are eligible at end of turn,
+ *   player chooses which noble to claim (67..69); single eligible noble auto-claims.
+ * - DISCARD sub-step (phase == 1) when player holds >10 gems retains current player's turn.
  * - Endgame: >=15 prestige triggers final round (Seat 1 gets equal turns).
  *   Tiebreak: higher prestige, then fewer purchased cards, then draw (0.0).
  * - Turn cap: 100 full rounds (200 half-turns); tiebreak by prestige, then fewer cards.
- * - Single-learner-seat contract: opponent plays synchronously inside C.
+ * - Single-learner-seat contract: internal opponents play synchronously inside C.
  */
 
-#define SPLENDOR_OBS_DIM 320
-#define SPLENDOR_NUM_ACTIONS 67
+#define SPLENDOR_OBS_DIM 337
+#define SPLENDOR_NUM_ACTIONS 76
 #define SPLENDOR_MAX_HALF_TURNS 200
 #define SPLENDOR_MAX_RESERVES 3
 #define SPLENDOR_MAX_GEMS 10
@@ -37,7 +40,10 @@
 #define SPLENDOR_INIT_GOLD_GEMS 5
 
 #define SPLENDOR_PHASE_MAIN 0
+#define SPLENDOR_PHASE_NORMAL 0
 #define SPLENDOR_PHASE_DISCARD 1
+#define SPLENDOR_PHASE_PICK_NOBLE 2
+#define SPLENDOR_PHASE_PAY_GOLD 3
 
 #define SPLENDOR_OPP_RANDOM 0
 #define SPLENDOR_OPP_GREEDY 1
@@ -169,6 +175,9 @@ typedef struct {
     int8_t current_player;
     int8_t learner_seat;
     int8_t phase;
+    int8_t pending_buy_action; /* -1 when not in PAY_GOLD, else 30..44 */
+    int8_t pending_pay[5];
+    int8_t pending_gold;
     int16_t half_turns;
     int8_t final_round;
     int8_t done;
@@ -243,6 +252,37 @@ static void splendor_compute_legal_mask(Splendor* env) {
         if (!any_disc) {
             env->legal_mask[66] = 1;
         }
+        return;
+    }
+
+    if (env->phase == SPLENDOR_PHASE_PICK_NOBLE) {
+        int any_nb = 0;
+        for (int n = 0; n < SPLENDOR_NUM_BOARD_NOBLES; n++) {
+            int nid = env->nobles[n];
+            if (nid < 0 || nid >= SPLENDOR_NUM_NOBLES) continue;
+            const SplendorNoble* nb = &SPLENDOR_NOBLES[nid];
+            int ok = 1;
+            for (int c = 0; c < 5; c++) {
+                if (p->bonuses[c] < nb->req[c]) { ok = 0; break; }
+            }
+            if (ok) {
+                env->legal_mask[67 + n] = 1;
+                any_nb = 1;
+            }
+        }
+        if (!any_nb) {
+            env->legal_mask[66] = 1;
+        }
+        return;
+    }
+
+    if (env->phase == SPLENDOR_PHASE_PAY_GOLD) {
+        for (int c = 0; c < 5; c++) {
+            if (env->pending_pay[c] > 0 && env->pending_gold < p->gems[SPLENDOR_GOLD]) {
+                env->legal_mask[70 + c] = 1;
+            }
+        }
+        env->legal_mask[75] = 1; /* PAY_GOLD_CONFIRM always legal */
         return;
     }
 
@@ -420,13 +460,22 @@ static void splendor_write_obs_for_player(const Splendor* env, int perspective, 
         idx += 6;
     }
 
-    /* 249..252: Meta flags (4) */
+    /* 249..260: Meta / pending flags (12) */
+    int in_pay_gold = (env->phase == SPLENDOR_PHASE_PAY_GOLD);
     obs[idx++] = (env->phase == SPLENDOR_PHASE_DISCARD) ? 1.0f : 0.0f;
+    obs[idx++] = (env->phase == SPLENDOR_PHASE_PICK_NOBLE) ? 1.0f : 0.0f;
+    obs[idx++] = in_pay_gold ? 1.0f : 0.0f;
+    for (int c = 0; c < 5; c++) {
+        obs[idx++] = in_pay_gold ? ((float)env->pending_pay[c] / 4.0f) : 0.0f;
+    }
+    obs[idx++] = in_pay_gold
+        ? ((float)(me->gems[SPLENDOR_GOLD] - env->pending_gold) / 5.0f)
+        : 0.0f;
     obs[idx++] = (float)(env->half_turns / 2) / 100.0f;
     obs[idx++] = env->final_round ? 1.0f : 0.0f;
     obs[idx++] = (self_id == 1) ? 1.0f : 0.0f;
 
-    /* 253..319: Legal mask (67) */
+    /* 261..336: Legal mask (76) */
     for (int a = 0; a < SPLENDOR_NUM_ACTIONS; a++) {
         obs[idx++] = env->legal_mask[a] ? 1.0f : 0.0f;
     }
@@ -470,25 +519,81 @@ static void splendor_refill_slot(Splendor* env, int tier, int slot) {
     }
 }
 
-static void splendor_pay_and_buy(Splendor* env, SplendorPlayer* p, int card_id) {
-    const SplendorCard* card = &SPLENDOR_CARDS[card_id];
-    for (int c = 0; c < 5; c++) {
-        int eff = (int)card->cost[c] - (int)p->bonuses[c];
-        if (eff < 0) eff = 0;
-        int pay = (eff < (int)p->gems[c]) ? eff : (int)p->gems[c];
-        int gold_used = eff - pay;
-        p->gems[c] -= (int8_t)pay;
-        env->bank[c] += (int8_t)pay;
-        if (gold_used > 0) {
-            p->gems[SPLENDOR_GOLD] -= (int8_t)gold_used;
-            env->bank[SPLENDOR_GOLD] += (int8_t)gold_used;
+static void splendor_commit_buy(
+    Splendor* env,
+    SplendorPlayer* p,
+    int buy_action,
+    const int8_t pay[5],
+    int8_t gold_pay
+) {
+    int cid = -1;
+    if (buy_action >= 30 && buy_action <= 41) {
+        int idx = buy_action - 30;
+        int t = idx / 4;
+        int s = idx % 4;
+        cid = env->board[t][s];
+        if (cid >= 0 && cid < SPLENDOR_NUM_CARDS) {
+            for (int c = 0; c < 5; c++) {
+                p->gems[c] -= pay[c];
+                env->bank[c] += pay[c];
+            }
+            p->gems[SPLENDOR_GOLD] -= gold_pay;
+            env->bank[SPLENDOR_GOLD] += gold_pay;
+            const SplendorCard* card = &SPLENDOR_CARDS[cid];
+            if (p->num_purchased < SPLENDOR_NUM_CARDS) {
+                p->purchased[p->num_purchased++] = (int8_t)cid;
+            }
+            p->bonuses[card->color] += 1;
+            p->points += (int8_t)card->points;
+            splendor_refill_slot(env, t, s);
+        }
+    } else if (buy_action >= 42 && buy_action <= 44) {
+        int r = buy_action - 42;
+        if (r < p->num_reserved) {
+            cid = p->reserved[r];
+            if (cid >= 0 && cid < SPLENDOR_NUM_CARDS) {
+                for (int c = 0; c < 5; c++) {
+                    p->gems[c] -= pay[c];
+                    env->bank[c] += pay[c];
+                }
+                p->gems[SPLENDOR_GOLD] -= gold_pay;
+                env->bank[SPLENDOR_GOLD] += gold_pay;
+                const SplendorCard* card = &SPLENDOR_CARDS[cid];
+                if (p->num_purchased < SPLENDOR_NUM_CARDS) {
+                    p->purchased[p->num_purchased++] = (int8_t)cid;
+                }
+                p->bonuses[card->color] += 1;
+                p->points += (int8_t)card->points;
+                for (int j = r; j < p->num_reserved - 1; j++) {
+                    p->reserved[j] = p->reserved[j + 1];
+                    p->reserved_blind[j] = p->reserved_blind[j + 1];
+                }
+                p->num_reserved -= 1;
+                p->reserved[p->num_reserved] = -1;
+                p->reserved_blind[p->num_reserved] = 0;
+            }
         }
     }
-    if (p->num_purchased < SPLENDOR_NUM_CARDS) {
-        p->purchased[p->num_purchased++] = (int8_t)card_id;
+    env->pending_buy_action = -1;
+    memset(env->pending_pay, 0, sizeof(env->pending_pay));
+    env->pending_gold = 0;
+}
+
+static void splendor_finish_turn_after_noble(
+    Splendor* env, int8_t pid, int8_t phase_before, int8_t action, int8_t noble_claimed
+) {
+    SplendorPlayer* p = &env->players[pid];
+    if (p->points >= SPLENDOR_WIN_POINTS) {
+        env->final_round = 1;
     }
-    p->bonuses[card->color] += 1;
-    p->points += (int8_t)card->points;
+    env->half_turns += 1;
+    splendor_record_trace(env, pid, phase_before, action, noble_claimed);
+
+    if ((env->final_round && pid == 1) || env->half_turns >= SPLENDOR_MAX_HALF_TURNS) {
+        env->done = 1;
+    } else {
+        env->current_player = 1 - pid;
+    }
 }
 
 /* Apply one legal action for env->current_player. */
@@ -498,7 +603,44 @@ static void splendor_apply_action(Splendor* env, int action) {
     SplendorPlayer* p = &env->players[pid];
     int8_t noble_claimed = -1;
 
-    if (env->phase == SPLENDOR_PHASE_DISCARD) {
+    if (env->phase == SPLENDOR_PHASE_PICK_NOBLE) {
+        if (action >= 67 && action <= 69) {
+            int slot = action - 67;
+            int nid = env->nobles[slot];
+            if (nid >= 0 && nid < SPLENDOR_NUM_NOBLES) {
+                const SplendorNoble* nb = &SPLENDOR_NOBLES[nid];
+                p->points += (int8_t)nb->points;
+                if (p->num_nobles < SPLENDOR_NUM_BOARD_NOBLES) {
+                    p->nobles_claimed[p->num_nobles++] = (int8_t)nid;
+                }
+                env->nobles[slot] = -1;
+                noble_claimed = (int8_t)nid;
+            }
+        }
+        env->phase = SPLENDOR_PHASE_MAIN;
+        splendor_finish_turn_after_noble(env, pid, phase_before, (int8_t)action, noble_claimed);
+        return;
+    }
+
+    if (env->phase == SPLENDOR_PHASE_PAY_GOLD) {
+        if (action >= 70 && action <= 74) {
+            int c = action - 70;
+            if (env->pending_pay[c] > 0 && env->pending_gold < p->gems[SPLENDOR_GOLD]) {
+                env->pending_pay[c] -= 1;
+                env->pending_gold += 1;
+            }
+            int rem_pay = env->pending_pay[0] + env->pending_pay[1] + env->pending_pay[2]
+                        + env->pending_pay[3] + env->pending_pay[4];
+            if (rem_pay > 0 && env->pending_gold < p->gems[SPLENDOR_GOLD]) {
+                /* More gold substitutions still possible; retain current_player */
+                splendor_record_trace(env, pid, phase_before, (int8_t)action, -1);
+                return;
+            }
+        }
+        /* Action 75 (CONFIRM) or auto-commit when no further substitution possible */
+        splendor_commit_buy(env, p, env->pending_buy_action, env->pending_pay, env->pending_gold);
+        env->phase = SPLENDOR_PHASE_MAIN;
+    } else if (env->phase == SPLENDOR_PHASE_DISCARD) {
         int c = action - 60;
         if (c >= 0 && c < 6 && p->gems[c] > 0) {
             p->gems[c] -= 1;
@@ -533,24 +675,37 @@ static void splendor_apply_action(Splendor* env, int action) {
             int c = action - 25;
             env->bank[c] -= 2;
             p->gems[c] += 2;
-        } else if (action >= 30 && action <= 41) {
-            int idx = action - 30;
-            int t = idx / 4;
-            int s = idx % 4;
-            int cid = env->board[t][s];
-            splendor_pay_and_buy(env, p, cid);
-            splendor_refill_slot(env, t, s);
-        } else if (action >= 42 && action <= 44) {
-            int r = action - 42;
-            int cid = p->reserved[r];
-            splendor_pay_and_buy(env, p, cid);
-            for (int j = r; j < p->num_reserved - 1; j++) {
-                p->reserved[j] = p->reserved[j + 1];
-                p->reserved_blind[j] = p->reserved_blind[j + 1];
+        } else if (action >= 30 && action <= 44) {
+            int cid = (action < 42)
+                ? env->board[(action - 30) / 4][(action - 30) % 4]
+                : p->reserved[action - 42];
+            if (cid >= 0 && cid < SPLENDOR_NUM_CARDS) {
+                const SplendorCard* card = &SPLENDOR_CARDS[cid];
+                int8_t base_pay[5];
+                int min_gold = 0;
+                int sum_base = 0;
+                for (int c = 0; c < 5; c++) {
+                    int eff = (int)card->cost[c] - (int)p->bonuses[c];
+                    if (eff < 0) eff = 0;
+                    int pay = (eff < (int)p->gems[c]) ? eff : (int)p->gems[c];
+                    base_pay[c] = (int8_t)pay;
+                    sum_base += pay;
+                    min_gold += (eff - pay);
+                }
+                int spare_gold = (int)p->gems[SPLENDOR_GOLD] - min_gold;
+                int extra_gold = (spare_gold < sum_base) ? spare_gold : sum_base;
+                if (extra_gold > 0) {
+                    /* Discretionary gold substitution available -> enter PAY_GOLD sub-step */
+                    env->phase = SPLENDOR_PHASE_PAY_GOLD;
+                    env->pending_buy_action = (int8_t)action;
+                    memcpy(env->pending_pay, base_pay, 5);
+                    env->pending_gold = (int8_t)min_gold;
+                    splendor_record_trace(env, pid, phase_before, (int8_t)action, -1);
+                    return;
+                }
+                /* Fast path: no discretionary gold -> commit immediately */
+                splendor_commit_buy(env, p, action, base_pay, (int8_t)min_gold);
             }
-            p->num_reserved -= 1;
-            p->reserved[p->num_reserved] = -1;
-            p->reserved_blind[p->num_reserved] = 0;
         } else if (action >= 45 && action <= 56) {
             int idx = action - 45;
             int t = idx / 4;
@@ -587,10 +742,12 @@ static void splendor_apply_action(Splendor* env, int action) {
         }
     }
 
-    /* End-of-turn: Noble visit (lowest-index eligible noble, max 1 per turn) */
+    /* End-of-turn: Noble visit check (0 -> none, 1 -> auto-claim, >=2 -> PICK_NOBLE) */
+    int eligible_slots[SPLENDOR_NUM_BOARD_NOBLES];
+    int eligible_cnt = 0;
     for (int n = 0; n < SPLENDOR_NUM_BOARD_NOBLES; n++) {
         int nid = env->nobles[n];
-        if (nid < 0) continue;
+        if (nid < 0 || nid >= SPLENDOR_NUM_NOBLES) continue;
         const SplendorNoble* nb = &SPLENDOR_NOBLES[nid];
         int ok = 1;
         for (int c = 0; c < 5; c++) {
@@ -600,28 +757,29 @@ static void splendor_apply_action(Splendor* env, int action) {
             }
         }
         if (ok) {
-            p->points += (int8_t)nb->points;
-            if (p->num_nobles < SPLENDOR_NUM_BOARD_NOBLES) {
-                p->nobles_claimed[p->num_nobles++] = (int8_t)nid;
-            }
-            env->nobles[n] = -1;
-            noble_claimed = (int8_t)nid;
-            break;
+            eligible_slots[eligible_cnt++] = n;
         }
     }
 
-    if (p->points >= SPLENDOR_WIN_POINTS) {
-        env->final_round = 1;
+    if (eligible_cnt >= 2) {
+        env->phase = SPLENDOR_PHASE_PICK_NOBLE;
+        splendor_record_trace(env, pid, phase_before, (int8_t)action, -1);
+        return;
     }
 
-    env->half_turns += 1;
-    splendor_record_trace(env, pid, phase_before, (int8_t)action, noble_claimed);
-
-    if ((env->final_round && pid == 1) || env->half_turns >= SPLENDOR_MAX_HALF_TURNS) {
-        env->done = 1;
-    } else {
-        env->current_player = 1 - pid;
+    if (eligible_cnt == 1) {
+        int slot = eligible_slots[0];
+        int nid = env->nobles[slot];
+        const SplendorNoble* nb = &SPLENDOR_NOBLES[nid];
+        p->points += (int8_t)nb->points;
+        if (p->num_nobles < SPLENDOR_NUM_BOARD_NOBLES) {
+            p->nobles_claimed[p->num_nobles++] = (int8_t)nid;
+        }
+        env->nobles[slot] = -1;
+        noble_claimed = (int8_t)nid;
     }
+
+    splendor_finish_turn_after_noble(env, pid, phase_before, (int8_t)action, noble_claimed);
 }
 
 /* --- Built-in Opponents --- */
@@ -659,7 +817,32 @@ static int splendor_card_missing(const SplendorPlayer* p, int card_id, int missi
 static int splendor_heuristic_bot(Splendor* env, int style) {
     const SplendorPlayer* p = &env->players[env->current_player];
 
-    /* 1. DISCARD phase: discard least useful gem (avoid discarding gold) */
+    /* 1. Sub-steps: PAY_GOLD, PICK_NOBLE, DISCARD */
+    if (env->phase == SPLENDOR_PHASE_PAY_GOLD) {
+        return 75; /* Confirm minimal-gold payment */
+    }
+    if (env->phase == SPLENDOR_PHASE_PICK_NOBLE) {
+        const SplendorPlayer* opp = &env->players[1 - env->current_player];
+        int best_a = -1;
+        int best_miss = 1000000;
+        for (int n = 0; n < SPLENDOR_NUM_BOARD_NOBLES; n++) {
+            if (!env->legal_mask[67 + n]) continue;
+            int nid = env->nobles[n];
+            int miss = 0;
+            if (nid >= 0 && nid < SPLENDOR_NUM_NOBLES) {
+                for (int c = 0; c < 5; c++) {
+                    if (opp->bonuses[c] < SPLENDOR_NOBLES[nid].req[c]) {
+                        miss += SPLENDOR_NOBLES[nid].req[c] - opp->bonuses[c];
+                    }
+                }
+            }
+            if (miss < best_miss) {
+                best_miss = miss;
+                best_a = 67 + n;
+            }
+        }
+        return (best_a >= 0) ? best_a : 66;
+    }
     if (env->phase == SPLENDOR_PHASE_DISCARD) {
         int best_a = -1;
         int best_score = -1000000;
@@ -893,6 +1076,15 @@ static void splendor_determinize_for_player(
     out->current_player = src->current_player;
     out->learner_seat = src->learner_seat;
     out->phase = src->phase;
+    if (src->phase == SPLENDOR_PHASE_PAY_GOLD && src->current_player == observer) {
+        out->pending_buy_action = src->pending_buy_action;
+        memcpy(out->pending_pay, src->pending_pay, sizeof(out->pending_pay));
+        out->pending_gold = src->pending_gold;
+    } else {
+        out->pending_buy_action = -1;
+        memset(out->pending_pay, 0, sizeof(out->pending_pay));
+        out->pending_gold = 0;
+    }
     out->half_turns = src->half_turns;
     out->final_round = src->final_round;
     out->done = src->done;
@@ -1170,6 +1362,22 @@ static void splendor_mcts_priors(const Splendor* sim, float priors[SPLENDOR_NUM_
         } else if (a >= 60 && a <= 65) {
             int c = a - 60;
             l = (c == SPLENDOR_GOLD) ? -3.0f : (float)p->gems[c] * 0.4f;
+        } else if (a >= 67 && a <= 69) {
+            const SplendorPlayer* opp = &sim->players[1 - sim->current_player];
+            int nid = sim->nobles[a - 67];
+            int opp_miss = 0;
+            if (nid >= 0 && nid < SPLENDOR_NUM_NOBLES) {
+                for (int c = 0; c < 5; c++) {
+                    if (opp->bonuses[c] < SPLENDOR_NOBLES[nid].req[c]) {
+                        opp_miss += SPLENDOR_NOBLES[nid].req[c] - opp->bonuses[c];
+                    }
+                }
+            }
+            l = 1.0f - (float)opp_miss * 0.15f;
+        } else if (a >= 70 && a <= 74) {
+            l = 0.0f;
+        } else if (a == 75) {
+            l = 0.8f;
         }
         logits[a] = l;
         if (l > max_l) max_l = l;
@@ -1760,6 +1968,9 @@ static void splendor_reset_deal(Splendor* env, uint64_t deal_seed, int learner_s
 
     env->current_player = 0;
     env->phase = SPLENDOR_PHASE_MAIN;
+    env->pending_buy_action = -1;
+    memset(env->pending_pay, 0, sizeof(env->pending_pay));
+    env->pending_gold = 0;
     env->half_turns = 0;
     env->final_round = 0;
     env->done = 0;

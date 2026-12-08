@@ -74,7 +74,7 @@ TRAIN_CONFIG: dict[str, Any] = {
     "vtrace_c_clip": 1.0,
     "prio_alpha": 0.0,
     "prio_beta0": 1.0,
-    "total_timesteps": 12_000_000,
+    "total_timesteps": 6_500_000,
     "checkpoint_interval": 10_000,
     "precision": "float32",
     "compile": False,

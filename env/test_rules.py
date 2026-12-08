@@ -22,6 +22,8 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from env.splendor_env import MASK_SLICE, NUM_ACTIONS, OBS_DIM, OBS_IS_PLAYER_2_IDX
+
 # Color order: 0=White(Diamond), 1=Blue(Sapphire), 2=Green(Emerald), 3=Red(Ruby), 4=Black(Onyx), 5=Gold
 # Each card tuple: (tier_0_based, bonus_color, points, (cost_W, cost_U, cost_G, cost_R, cost_B))
 # Independently compiled & cross-verified against official Space Cowboys Splendor base deck.
@@ -298,7 +300,7 @@ def test_card_id_conservation() -> None:
             st = env.get_state(0)
             assert_90_card_bijection(st, f"opp={opp} ep={ep} init")
             while True:
-                mask = obs[0, -67:]
+                mask = obs[0, MASK_SLICE]
                 legal = np.flatnonzero(mask > 0.5)
                 assert legal.size >= 1
                 act = int(rng.choice(legal))
@@ -331,9 +333,9 @@ def assert_state_gem_invariants(st: dict, context: str = "") -> None:
         f"{context}: gold sum={bank[5]+p0[5]+p1[5]} != 5 "
         f"(bank={bank[5]}, p0={p0[5]}, p1={p1[5]})"
     )
-    if st["phase"] == 0:
-        assert sum(p0) <= 10, f"{context}: p0 gems={sum(p0)} > 10 in non-discard phase"
-        assert sum(p1) <= 10, f"{context}: p1 gems={sum(p1)} > 10 in non-discard phase"
+    if st["phase"] != 1:
+        assert sum(p0) <= 10, f"{context}: p0 gems={sum(p0)} > 10 in non-discard phase {st['phase']}"
+        assert sum(p1) <= 10, f"{context}: p1 gems={sum(p1)} > 10 in non-discard phase {st['phase']}"
     else:
         cp = st["current_player"]
         assert sum(st["players"][cp]["gems"]) > 10, f"{context}: discard phase with <=10 gems"
@@ -381,7 +383,7 @@ def test_gem_conservation_10k_rollouts() -> None:
                 assert_state_gem_invariants(env.get_state(0), f"opp={opp} step={step_idx} lane=0")
                 assert_state_gem_invariants(env.get_state(1), f"opp={opp} step={step_idx} lane=1")
 
-            mask = obs[:, -67:]
+            mask = obs[:, MASK_SLICE]
             assert np.all(mask.sum(axis=1) >= 1.0), "Zero legal actions encountered!"
             scores = rng.random(mask.shape, dtype=np.float32) * mask - (1.0 - mask) * 1e9
             actions = scores.argmax(axis=-1).astype(np.int32)
@@ -427,7 +429,7 @@ def test_fixture_1_take1_when_2_colors_remain() -> None:
         learner_seat=0,
     )
     obs = env.set_state(st, 0)
-    legal = _legal_set(obs[-67:])
+    legal = _legal_set(obs[MASK_SLICE])
     # Expected: take-2-distinct (0,1) = action 10, take-1 color 0 = action 20, take-1 color 1 = action 21
     expected_legal = {10, 20, 21}
     assert legal == expected_legal, f"Fixture 1A legal mismatch: got {sorted(legal)}, expected {sorted(expected_legal)}"
@@ -447,7 +449,7 @@ def test_fixture_1_take1_when_2_colors_remain() -> None:
         learner_seat=0,
     )
     obs = env.set_state(st2, 0)
-    assert _legal_set(obs[-67:]) == {10, 20, 21}
+    assert _legal_set(obs[MASK_SLICE]) == {10, 20, 21}
     obs, rew, term, _, _ = env.step(np.array([20], dtype=np.int32))
     st_after = env.get_state(0)
     assert st_after["phase"] == 1 and st_after["current_player"] == 0
@@ -467,7 +469,7 @@ def test_fixture_1_take1_when_2_colors_remain() -> None:
         learner_seat=0,
     )
     obs3 = env.set_state(st3, 0)
-    legal3 = _legal_set(obs3[-67:])
+    legal3 = _legal_set(obs3[MASK_SLICE])
     assert legal3 == {0}, f"Fixture 1B (3 colors in bank): expected only action 0 (take W,U,G), got {sorted(legal3)}"
     env.close()
     print("[PASS] Gate 3.1: Fixture 1 (Take-1 when 2 colors remain, illegal when 3 remain).")
@@ -503,7 +505,7 @@ def test_fixture_2_zero_gold_reserve_and_3_reserve_cap() -> None:
         learner_seat=0,
     )
     obs = env.set_state(st, 0)
-    legal = _legal_set(obs[-67:])
+    legal = _legal_set(obs[MASK_SLICE])
     # Expected legal: reserve board(0,0)=45, reserve board(1,0)=49, blind-reserve tier1=58
     assert legal == {45, 49, 58}, f"Fixture 2A legal mismatch: got {sorted(legal)}, expected [45, 49, 58]"
 
@@ -517,7 +519,7 @@ def test_fixture_2_zero_gold_reserve_and_3_reserve_cap() -> None:
     assert st_after["board"][0][0] == -1, "Tier 0 deck exhausted so slot (0,0) must stay empty (-1)"
 
     # Now p0 has 3 reserves, bank is empty, board card t2_ids[1] is unaffordable -> ONLY PASS (66) is legal!
-    legal_after = _legal_set(obs[0, -67:])
+    legal_after = _legal_set(obs[0, MASK_SLICE])
     assert all(a not in legal_after for a in range(45, 60)), f"Reserve actions must be illegal at 3-reserve cap: {sorted(legal_after)}"
     assert legal_after == {66}, f"Fixture 2B expected only PASS (66), got {sorted(legal_after)}"
     env.close()
@@ -549,7 +551,7 @@ def test_fixture_3_exhausted_tier_refill() -> None:
         learner_seat=0,
     )
     obs = env.set_state(st, 0)
-    legal = _legal_set(obs[-67:])
+    legal = _legal_set(obs[MASK_SLICE])
     # Buy (0,0)=30, reserve (0,0)=45, reserve (1,0)=49. No blind reserves (57..59) because decks exhausted!
     assert legal == {30, 45, 49}, f"Fixture 3A legal mismatch: {sorted(legal)}"
 
@@ -561,7 +563,7 @@ def test_fixture_3_exhausted_tier_refill() -> None:
     assert st_after["players"][0]["bonuses"][0] == 1
     assert st_after["players"][0]["gems"][1] == 0
     assert st_after["bank"][1] + st_after["players"][1]["gems"][1] == 4  # paid 3 blue back to bank (opp may take & discard)
-    legal_after = _legal_set(obs[0, -67:])
+    legal_after = _legal_set(obs[0, MASK_SLICE])
     assert 30 not in legal_after and 45 not in legal_after and 57 not in legal_after
     env.close()
     print("[PASS] Gate 3.3: Fixture 3 (Exhausted-tier refill & disabled empty-slot/blind-reserve actions).")
@@ -594,7 +596,7 @@ def test_fixture_4_discard_substep_retains_learner_turn() -> None:
     )
     obs = env.set_state(st, 0)
     # Action 0 = take (0,1,2) -> p0 gets W,U,G -> 12 gems -> DISCARD phase!
-    assert obs[-67 + 0] == 1.0
+    assert obs[MASK_SLICE][0] == 1.0
     obs, rew, term, _, _ = env.step(np.array([0], dtype=np.int32))
     st1 = env.get_state(0)
     assert st1["phase"] == 1, "Must enter DISCARD phase (1)"
@@ -604,7 +606,7 @@ def test_fixture_4_discard_substep_retains_learner_turn() -> None:
     assert st1["players"][1]["gems"] == [0, 0, 0, 0, 0, 5], "Opponent must NOT have acted yet!"
     assert obs[0, 249] == 1.0, "obs[249] (is_discard_phase) must be 1.0"
     # Legal actions: ONLY discard colors 0..4 (p0 holds 0 gold, so 65 is illegal)
-    assert _legal_set(obs[0, -67:]) == {60, 61, 62, 63, 64}, f"Expected discard 60..64, got {sorted(_legal_set(obs[0, -67:]))}"
+    assert _legal_set(obs[0, MASK_SLICE]) == {60, 61, 62, 63, 64}, f"Expected discard 60..64, got {sorted(_legal_set(obs[0, MASK_SLICE]))}"
 
     # Discard 1 White (action 60) -> 11 gems -> STILL in DISCARD, learner retains turn, 60 now illegal!
     obs, rew, term, _, _ = env.step(np.array([60], dtype=np.int32))
@@ -612,7 +614,7 @@ def test_fixture_4_discard_substep_retains_learner_turn() -> None:
     assert st2["phase"] == 1 and st2["current_player"] == 0
     assert st2["players"][0]["gems"] == [0, 1, 4, 3, 3, 0]
     assert st2["players"][1]["gems"] == [0, 0, 0, 0, 0, 5], "Opponent must STILL not have acted!"
-    assert _legal_set(obs[0, -67:]) == {61, 62, 63, 64}
+    assert _legal_set(obs[0, MASK_SLICE]) == {61, 62, 63, 64}
 
     # Discard 1 Blue (action 61) -> 10 gems -> DISCARD ends, opponent plays synchronously, control returns to learner!
     obs, rew, term, _, _ = env.step(np.array([61], dtype=np.int32))
@@ -627,49 +629,44 @@ def test_fixture_4_discard_substep_retains_learner_turn() -> None:
 
 
 def test_fixture_5_noble_pushes_across_15() -> None:
-    """Noble visit pushes player across 15 points; deterministic lowest-index noble when multiple eligible."""
+    """Single eligible noble auto-claims (skipping PICK_NOBLE) and pushes player across 15 points."""
     from env import binding
     from env.splendor_env import SplendorEnv
 
     cards = binding.get_cards()
-    # White tier-0 card with 0 pts, cost (0,3,0,0,0)
     white_0pt = _find_card_id(cards, tier=0, color=0, points=0, cost=(0, 3, 0, 0, 0))
 
     env = SplendorEnv(num_envs=1, opponent="greedy", seat_mode="seat1", auto_reset=False, seed=5)
     env.reset(seed=5)
 
-    # Seat 1 (learner) has 12 pts, bonuses [3, 4, 0, 0, 4] -> buying 0-pt White card makes bonuses [4, 4, 0, 0, 4],
-    # which satisfies BOTH noble 0 (4W,4U) and noble 4 (4W,4B)!
-    # Put nobles on board as [4, 0, 1] -> lowest noble ID / board index? Wait: let's check both!
-    # Put [0, 4, 1] so noble 0 is both lowest board index and lowest noble ID.
+    # Seat 1 has 12 pts, bonuses [3, 4, 0, 0, 0] -> buying 0-pt White card makes bonuses [4, 4, 0, 0, 0],
+    # which satisfies ONLY noble 0 (4W,4U) on board [0, 2, 3] -> auto-claims noble 0 without entering PICK_NOBLE!
     st = _make_clean_state(
         env,
         bank=[4, 1, 4, 4, 4, 5],
         p0_gems=[0, 0, 0, 0, 0, 0],
-        p1_gems=[0, 3, 0, 0, 0, 0],  # exact cost for white_0pt (also p1 has 4 blue bonuses so it's free!)
+        p1_gems=[0, 3, 0, 0, 0, 0],
         p0_points=10,
         p1_points=12,
-        p1_bonuses=[3, 4, 0, 0, 4],
+        p1_bonuses=[3, 4, 0, 0, 0],
         board=[[white_0pt, -1, -1, -1], [-1, -1, -1, -1], [-1, -1, -1, -1]],
         deck_top=[40, 30, 20],
-        nobles=[0, 4, 1],
+        nobles=[0, 2, 3],
         current_player=1,
         learner_seat=1,
         half_turns=21,
     )
     obs = env.set_state(st, 0)
-    assert obs[-67 + 30] == 1.0
+    assert obs[MASK_SLICE][30] == 1.0
     obs, rew, term, _, _ = env.step(np.array([30], dtype=np.int32))
     st_after = env.get_state(0)
-    assert term[0] == 1, "Seat 1 reaching 15 via noble must terminate immediately!"
+    assert term[0] == 1, "Seat 1 reaching 15 via single eligible noble must auto-claim and terminate immediately!"
     assert rew[0] == 1.0, f"Expected reward +1.0, got {rew[0]}"
     assert st_after["players"][1]["points"] == 15, f"Expected 15 pts (12 + 0 + 3 noble), got {st_after['players'][1]['points']}"
-    assert st_after["players"][1]["nobles_claimed"] == [0], (
-        f"Expected exactly 1 noble claimed (lowest index 0), got {st_after['players'][1]['nobles_claimed']}"
-    )
-    assert st_after["nobles"][0] == -1 and st_after["nobles"][1] == 4, "Only noble 0 should be removed from board"
+    assert st_after["players"][1]["nobles_claimed"] == [0]
+    assert st_after["nobles"][0] == -1 and st_after["nobles"][1] == 2
     env.close()
-    print("[PASS] Gate 3.5: Fixture 5 (Noble pushing player across 15 & single lowest-index noble claim).")
+    print("[PASS] Gate 3.5: Fixture 5 (Single eligible noble auto-claims and pushes player across 15).")
 
 
 def test_fixture_6_final_seat_cases() -> None:
@@ -812,12 +809,12 @@ def test_fixture_7_forced_win_and_loss_both_seats() -> None:
             final_round=1 if seat == 1 else 0,
         )
         obs = env.set_state(st_win, 0)
-        assert _legal_set(obs[-67:]) == {30}, f"Forced win seat {seat}: expected only action 30, got {sorted(_legal_set(obs[-67:]))}"
+        assert _legal_set(obs[MASK_SLICE]) == {30}, f"Forced win seat {seat}: expected only action 30, got {sorted(_legal_set(obs[MASK_SLICE]))}"
         _, rew, term, _, _ = env.step(np.array([30], dtype=np.int32))
         info = env.get_last_episode_info(0)
         assert term[0] == 1 and rew[0] == 1.0 and info["win"] == 1.0 and info["loss"] == 0.0 and info["learner_seat"] == seat
         # P0 regression: done==1 with auto_reset=False must keep PASS (66) legal (never all-zero mask)
-        assert env.observations[0, -67 + 66] == 1.0 and env.observations[0, -67:].sum() >= 1.0
+        assert env.observations[0, MASK_SLICE][66] == 1.0 and env.observations[0, MASK_SLICE].sum() >= 1.0
         # P0 regression: explicit reset_deals must zero stale rewards & terminals
         env.reset_deals([99999], [seat])
         assert env.rewards[0] == 0.0 and env.terminals[0] == 0
@@ -842,12 +839,168 @@ def test_fixture_7_forced_win_and_loss_both_seats() -> None:
             final_round=0 if seat == 0 else 1,
         )
         obs = env.set_state(st_loss, 0)
-        assert _legal_set(obs[-67:]) == {66}, f"Forced loss seat {seat}: expected only PASS (66), got {sorted(_legal_set(obs[-67:]))}"
+        assert _legal_set(obs[MASK_SLICE]) == {66}, f"Forced loss seat {seat}: expected only PASS (66), got {sorted(_legal_set(obs[MASK_SLICE]))}"
         _, rew, term, _, _ = env.step(np.array([66], dtype=np.int32))
         info = env.get_last_episode_info(0)
         assert term[0] == 1 and rew[0] == -1.0 and info["loss"] == 1.0 and info["win"] == 0.0 and info["learner_seat"] == seat
         env.close()
     print("[PASS] Gate 3.7: Fixture 7 (Forced win & forced loss from both seat 0 and seat 1).")
+
+
+def test_fixture_8_pay_gold_discretionary() -> None:
+    """Official Space Cowboys PAY_GOLD sub-step: discretionary gold sub, confirm, auto-commit, & fast-path skip."""
+    from env import binding
+    from env.splendor_env import SplendorEnv
+
+    cards = binding.get_cards()
+    # Tier-0 Green card, 0 pts, cost (2, 1, 0, 0, 0)
+    card_2w1u = _find_card_id(cards, tier=0, color=2, points=0, cost=(2, 1, 0, 0, 0))
+    t2_14 = [c["id"] for c in cards if c["tier"] == 2 and sum(c["cost"]) == 14][:6]
+
+    env = SplendorEnv(num_envs=1, opponent="greedy", seat_mode="seat0", auto_reset=False, seed=8)
+    env.reset(seed=8)
+
+    # --- 8A: Discretionary PAY_GOLD (extra_gold = 2) -> sub 1 gold for White (70), then confirm (75) ---
+    st = _make_clean_state(
+        env,
+        bank=[2, 2, 4, 4, 4, 3],
+        p0_gems=[2, 2, 0, 0, 0, 2],  # 2W, 2U, 2 Gold -> buying (2W,1U) has base_pay=[2,1,0,0,0], min_gold=0, extra_gold=2
+        p1_gems=[0, 0, 0, 0, 0, 0],
+        p0_reserved=t2_14[0:3],
+        p1_reserved=t2_14[3:6],
+        board=[[card_2w1u, -1, -1, -1], [-1, -1, -1, -1], [-1, -1, -1, -1]],
+        deck_top=[40, 30, 20],
+        nobles=[-1, -1, -1],
+        current_player=0,
+        learner_seat=0,
+        half_turns=10,
+    )
+    env.set_state(st, 0)
+    obs, rew, term, _, _ = env.step(np.array([30], dtype=np.int32))
+    st1 = env.get_state(0)
+    assert st1["phase"] == 3, f"Expected PAY_GOLD phase (3), got {st1['phase']}"
+    assert st1["current_player"] == 0, "Learner must retain turn during PAY_GOLD"
+    assert st1["board"][0][0] == card_2w1u, "Card must stay on board until PAY_GOLD commits (conservation)"
+    assert st1["bank"] == [2, 2, 4, 4, 4, 3] and st1["players"][0]["gems"] == [2, 2, 0, 0, 0, 2]
+    assert st1["pending_pay"] == [2, 1, 0, 0, 0] and st1["pending_gold"] == 0
+    assert obs[0, 251] == 1.0, "obs[251] (is_pay_gold_phase) must be 1.0"
+    assert _legal_set(obs[0, MASK_SLICE]) == {70, 71, 75}, f"Expected {{70, 71, 75}}, got {sorted(_legal_set(obs[0, MASK_SLICE]))}"
+
+    # Substitute 1 gold for White (70): pending_pay -> [1,1,0,0,0], pending_gold -> 1, still 1 spare gold left -> stay in PAY_GOLD
+    obs, rew, term, _, _ = env.step(np.array([70], dtype=np.int32))
+    st2 = env.get_state(0)
+    assert st2["phase"] == 3 and st2["current_player"] == 0
+    assert st2["pending_pay"] == [1, 1, 0, 0, 0] and st2["pending_gold"] == 1
+    assert _legal_set(obs[0, MASK_SLICE]) == {70, 71, 75}
+
+    # Confirm payment (75): returns [1W, 1U, 1 Gold] to bank, p0 keeps [1W, 1U, 1 Gold], card moves to purchased
+    obs, rew, term, _, _ = env.step(np.array([75], dtype=np.int32))
+    st3 = env.get_state(0)
+    assert st3["phase"] == 0 and st3["current_player"] == 0
+    assert st3["board"][0][0] == -1 and card_2w1u in st3["players"][0]["purchased"]
+    assert st3["players"][0]["gems"] == [1, 1, 0, 0, 0, 1], f"Expected p0 gems [1,1,0,0,0,1], got {st3['players'][0]['gems']}"
+    assert st3["players"][0]["bonuses"][2] == 1
+    assert_state_gem_invariants(st3, "Fixture 8A after confirm")
+
+    # --- 8B: Auto-commit when all spare gold is substituted (no extra confirm step needed) ---
+    st_auto = _make_clean_state(
+        env,
+        bank=[2, 3, 4, 4, 4, 4],
+        p0_gems=[2, 1, 0, 0, 0, 1],  # 1 spare gold
+        p1_gems=[0, 0, 0, 0, 0, 0],
+        p0_reserved=t2_14[0:3],
+        p1_reserved=t2_14[3:6],
+        board=[[card_2w1u, -1, -1, -1], [-1, -1, -1, -1], [-1, -1, -1, -1]],
+        deck_top=[40, 30, 20],
+        nobles=[-1, -1, -1],
+        current_player=0,
+        learner_seat=0,
+        half_turns=10,
+    )
+    env.set_state(st_auto, 0)
+    obs, _, _, _, _ = env.step(np.array([30], dtype=np.int32))
+    assert env.get_state(0)["phase"] == 3 and _legal_set(obs[0, MASK_SLICE]) == {70, 71, 75}
+    # Sub 1 gold for Blue (71) -> pending_gold == 1 == gems[GOLD] -> auto-commits immediately!
+    obs, _, _, _, _ = env.step(np.array([71], dtype=np.int32))
+    st_auto_after = env.get_state(0)
+    assert st_auto_after["phase"] == 0 and st_auto_after["board"][0][0] == -1
+    assert card_2w1u in st_auto_after["players"][0]["purchased"]
+    assert st_auto_after["players"][0]["gems"] == [0, 1, 0, 0, 0, 0], f"Expected [0,1,0,0,0,0], got {st_auto_after['players'][0]['gems']}"
+    assert_state_gem_invariants(st_auto_after, "Fixture 8B auto-commit")
+
+    # --- 8C: Fast path (extra_gold == 0) skips PAY_GOLD directly ---
+    st_fast = _make_clean_state(
+        env,
+        bank=[3, 3, 4, 4, 4, 4],
+        p0_gems=[1, 1, 0, 0, 0, 1],  # needs all 1 gold to pay (2W,1U) -> extra_gold == 0!
+        p1_gems=[0, 0, 0, 0, 0, 0],
+        p0_reserved=t2_14[0:3],
+        p1_reserved=t2_14[3:6],
+        board=[[card_2w1u, -1, -1, -1], [-1, -1, -1, -1], [-1, -1, -1, -1]],
+        deck_top=[40, 30, 20],
+        nobles=[-1, -1, -1],
+        current_player=0,
+        learner_seat=0,
+        half_turns=10,
+    )
+    env.set_state(st_fast, 0)
+    obs, _, _, _, _ = env.step(np.array([30], dtype=np.int32))
+    st_fast_after = env.get_state(0)
+    assert st_fast_after["phase"] == 0, "Fast path (extra_gold==0) must skip PAY_GOLD!"
+    assert card_2w1u in st_fast_after["players"][0]["purchased"]
+    assert st_fast_after["players"][0]["gems"] == [0, 0, 0, 0, 0, 0]
+    assert_state_gem_invariants(st_fast_after, "Fixture 8C fast path")
+    env.close()
+    print("[PASS] Gate 3.8: Fixture 8 (Official PAY_GOLD: discretionary sub+confirm, auto-commit, & fast-path skip).")
+
+
+def test_fixture_9_pick_noble_choice() -> None:
+    """Official Space Cowboys PICK_NOBLE sub-step: 2 eligible nobles -> choose HIGHER-index noble (+3 pts & endgame trigger)."""
+    from env import binding
+    from env.splendor_env import SplendorEnv
+
+    cards = binding.get_cards()
+    white_0pt = _find_card_id(cards, tier=0, color=0, points=0, cost=(0, 3, 0, 0, 0))
+
+    env = SplendorEnv(num_envs=1, opponent="greedy", seat_mode="seat0", auto_reset=False, seed=9)
+    env.reset(seed=9)
+
+    # Seat 0 has 12 pts, bonuses [3, 4, 0, 0, 4] -> buying 0-pt White card makes bonuses [4, 4, 0, 0, 4],
+    # qualifying for BOTH slot 0 (noble 0: 4W,4U) and slot 1 (noble 4: 4W,4B), NOT slot 2 (noble 2: 4G,4R).
+    st = _make_clean_state(
+        env,
+        bank=[4, 4, 4, 4, 4, 5],
+        p0_gems=[0, 0, 0, 0, 0, 0],  # free via 4 Blue bonuses (no spare gold -> skips PAY_GOLD)
+        p1_gems=[0, 0, 0, 0, 0, 0],
+        p0_points=12,
+        p1_points=8,
+        p0_bonuses=[3, 4, 0, 0, 4],
+        board=[[white_0pt, -1, -1, -1], [-1, -1, -1, -1], [-1, -1, -1, -1]],
+        deck_top=[40, 30, 20],
+        nobles=[0, 4, 2],
+        current_player=0,
+        learner_seat=0,
+        half_turns=20,
+    )
+    env.set_state(st, 0)
+    obs, rew, term, _, _ = env.step(np.array([30], dtype=np.int32))
+    st1 = env.get_state(0)
+    assert st1["phase"] == 2, f"Expected PICK_NOBLE phase (2), got {st1['phase']}"
+    assert st1["current_player"] == 0, "Learner must retain turn during PICK_NOBLE"
+    assert term[0] == 0 and st1["final_round"] == 0, "Endgame must not resolve before noble is picked"
+    assert obs[0, 250] == 1.0, "obs[250] (is_pick_noble_phase) must be 1.0"
+    assert _legal_set(obs[0, MASK_SLICE]) == {67, 68}, f"Expected legal noble picks {{67, 68}}, got {sorted(_legal_set(obs[0, MASK_SLICE]))}"
+
+    # Choose the HIGHER-index noble (slot 1 -> action 68 -> noble ID 4)!
+    # Reaching 15 pts triggers final_round -> opponent (Seat 1, 8 pts) plays its reply -> Seat 0 wins (+1.0)!
+    obs, rew, term, _, _ = env.step(np.array([68], dtype=np.int32))
+    st2 = env.get_state(0)
+    assert term[0] == 1 and rew[0] == 1.0, f"Expected Seat 0 win after picking noble to reach 15, got term={term[0]} rew={rew[0]}"
+    assert st2["players"][0]["points"] == 15
+    assert st2["players"][0]["nobles_claimed"] == [4], f"Expected higher-index noble [4], got {st2['players'][0]['nobles_claimed']}"
+    assert st2["nobles"][0] == 0 and st2["nobles"][1] == -1, f"Expected noble 0 left on board and slot 1 empty, got {st2['nobles']}"
+    env.close()
+    print("[PASS] Gate 3.9: Fixture 9 (Official PICK_NOBLE: 2 eligible nobles -> higher-index pick awards noble 4, leaves noble 0, triggers endgame).")
 
 
 # =============================================================================
@@ -863,7 +1016,7 @@ def test_scalar_vs_vector_parity() -> None:
     t2_ids = [c["id"] for c in cards if c["tier"] == 2 and c["id"] != card_5pt][:6]
 
     # --- Part A: Full seeded game replay parity (scalar C vs 2-lane vector binding) ---
-    obs_s = np.zeros((2, 320), dtype=np.float32)
+    obs_s = np.zeros((2, OBS_DIM), dtype=np.float32)
     act_s = np.zeros((2,), dtype=np.int32)
     rew_s = np.zeros((2,), dtype=np.float32)
     term_s = np.zeros((2,), dtype=np.uint8)
@@ -885,8 +1038,8 @@ def test_scalar_vs_vector_parity() -> None:
     term_counts_vec = [0, 0]
 
     for step in range(250):
-        a0 = int(rng.choice(np.flatnonzero(obs_s[0, -67:] > 0.5)))
-        a1 = int(rng.choice(np.flatnonzero(obs_s[1, -67:] > 0.5)))
+        a0 = int(rng.choice(np.flatnonzero(obs_s[0, MASK_SLICE] > 0.5)))
+        a1 = int(rng.choice(np.flatnonzero(obs_s[1, MASK_SLICE] > 0.5)))
         act_s[0] = a0
         act_s[1] = a1
         binding.env_step(h0)
@@ -955,7 +1108,7 @@ def test_scalar_vs_vector_parity() -> None:
     vec.set_state(st_lane0, 0)
     vec.set_state(st_lane1, 1)
 
-    assert _legal_set(obs_s[1, -67:]) == {60}, f"Lane 1 must have 1 legal action {{60}}, got {_legal_set(obs_s[1, -67:])}"
+    assert _legal_set(obs_s[1, MASK_SLICE]) == {60}, f"Lane 1 must have 1 legal action {{60}}, got {_legal_set(obs_s[1, MASK_SLICE])}"
     assert np.array_equal(obs_s[0], vec.observations[0])
     assert np.array_equal(obs_s[1], vec.observations[1])
 
@@ -1008,7 +1161,7 @@ def test_ppo_ratio_unity() -> None:
         seed=42,
         backend=pufferlib.vector.Serial,
     )
-    policy = MaskedPolicyWrapper(policy_mod.build_policy(obs_dim=320, num_actions=67))
+    policy = MaskedPolicyWrapper(policy_mod.build_policy(obs_dim=OBS_DIM, num_actions=NUM_ACTIONS))
 
     with tempfile.TemporaryDirectory() as tmpdir:
         train_cfg = dict(
@@ -1073,6 +1226,8 @@ def main() -> None:
     test_fixture_5_noble_pushes_across_15()
     test_fixture_6_final_seat_cases()
     test_fixture_7_forced_win_and_loss_both_seats()
+    test_fixture_8_pay_gold_discretionary()
+    test_fixture_9_pick_noble_choice()
     test_scalar_vs_vector_parity()
     test_ppo_ratio_unity()
     print("\n=== ALL VERIFICATION GATE CHECKS PASSED ===")

@@ -17,7 +17,14 @@ from typing import Any
 import numpy as np
 import torch
 
-from env.splendor_env import SplendorEnv
+from env.splendor_env import (
+    NUM_ACTIONS,
+    OBS_DIM,
+    OBS_IS_PLAYER_2_IDX,
+    OBS_LEGAL_MASK_START,
+    OBS_META_START,
+    SplendorEnv,
+)
 from eval import load_wrapped_policy
 
 COLOR_NAMES = ["W", "U", "G", "R", "B", "Gold"]
@@ -51,6 +58,12 @@ def format_action(action: int) -> str:
         return f"Discard {COLOR_NAMES[action - 60]}"
     if action == 66:
         return "Pass"
+    if 67 <= action <= 69:
+        return f"Pick Noble #{action - 67 + 1}"
+    if 70 <= action <= 74:
+        return f"Pay Gold for {COLOR_NAMES[action - 70]}"
+    if action == 75:
+        return "Confirm Payment"
     return f"Unknown({action})"
 
 
@@ -103,7 +116,7 @@ def decode_obs(obs: np.ndarray) -> dict[str, Any]:
     o_purchased = int(round(float(obs[229]) * 20.0))
     o_num_res = int(round(float(obs[230]) * 3.0))
 
-    legal_count = int((obs[253:320] > 0.5).sum())
+    legal_count = int((obs[OBS_LEGAL_MASK_START:OBS_DIM] > 0.5).sum())
     return {
         "bank": bank,
         "board": board,
@@ -123,10 +136,12 @@ def decode_obs(obs: np.ndarray) -> dict[str, Any]:
             "num_reserved": o_num_res,
         },
         "meta": {
-            "is_discard": bool(obs[249] > 0.5),
-            "round": int(round(float(obs[250]) * 100.0)),
-            "is_last_round": bool(obs[251] > 0.5),
-            "is_player_2": bool(obs[252] > 0.5),
+            "is_discard": bool(obs[OBS_META_START] > 0.5),
+            "is_pick_noble": bool(obs[OBS_META_START + 1] > 0.5),
+            "is_pay_gold": bool(obs[OBS_META_START + 2] > 0.5),
+            "round": int(round(float(obs[OBS_META_START + 9]) * 100.0)),
+            "is_last_round": bool(obs[OBS_META_START + 10] > 0.5),
+            "is_player_2": bool(obs[OBS_IS_PLAYER_2_IDX] > 0.5),
             "legal_count": legal_count,
         },
     }
@@ -169,7 +184,7 @@ def record_match(
                     action = int(logits.argmax(dim=-1).item())
                     value_est = float(val.item())
             else:
-                legal = np.flatnonzero(obs0[-67:] > 0.5)
+                legal = np.flatnonzero(obs0[-NUM_ACTIONS:] > 0.5)
                 action = int(rng.choice(legal))
 
             frame = decode_obs(obs0)
@@ -310,7 +325,7 @@ function render() {
     `<strong>Result: ${verdict}</strong>` +
     `<span>Score: ${o.points_self ?? "?"} - ${o.points_opp ?? "?"}</span>` +
     `<span>Round: ${f.meta.round}${f.meta.is_last_round ? " (FINAL)" : ""}</span>` +
-    `<span>Phase: ${f.meta.is_discard ? "DISCARD" : "MAIN"}</span>` +
+    `<span>Phase: ${f.meta.is_discard ? "DISCARD" : (f.meta.is_pick_noble ? "PICK NOBLE" : (f.meta.is_pay_gold ? "PAY GOLD" : "MAIN"))}</span>` +
     `<span>Action: <strong>${f.action_text}</strong></span>` +
     (f.value_est !== null ? `<span>V(s): ${f.value_est.toFixed(3)}</span>` : "") +
     (o.cap_hit ? `<span style="color:#f87171;">100-round cap hit</span>` : "");

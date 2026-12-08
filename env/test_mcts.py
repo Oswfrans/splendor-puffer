@@ -26,7 +26,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from env import binding
-from env.splendor_env import SplendorEnv
+from env.splendor_env import MASK_SLICE, NUM_ACTIONS, OBS_DIM, SplendorEnv
 from env.test_rules import assert_90_card_bijection
 
 
@@ -125,7 +125,7 @@ def test_hidden_card_swap_invariance(num_positions: int = 64, mcts_sims: int = 6
         # Play 3..14 random legal moves to reach realistic diverse mid-game states
         n_steps = int(rng.integers(3, 15))
         for _ in range(n_steps):
-            legal = np.flatnonzero(obs[0, -67:] > 0.5)
+            legal = np.flatnonzero(obs[0, MASK_SLICE] > 0.5)
             act = int(rng.choice(legal))
             obs, _, term, _, _ = env.step(np.array([act], dtype=np.int32))
             if term[0]:
@@ -148,7 +148,7 @@ def test_hidden_card_swap_invariance(num_positions: int = 64, mcts_sims: int = 6
         # Choose explicit mcts_seed (including 0 on idx==0 to verify seed=0 handling)
         mcts_seed = 0 if idx == 0 else int(rng.integers(1, 1 << 30))
         a1 = env.mcts_action(0, mcts_sims=mcts_sims, mcts_seed=mcts_seed)
-        assert obs1[-67 + a1] == 1.0, f"MctsBot returned illegal action {a1}!"
+        assert obs1[MASK_SLICE][a1] == 1.0, f"MctsBot returned illegal action {a1}!"
 
         # Permute hidden decks + swap opponent blind reserves with same-tier hidden cards + flip master/bot RNGs
         st2 = _permute_hidden_info(st1, observer, card_tier, rng)
@@ -223,7 +223,7 @@ def test_rng_isolation_and_determinism() -> None:
         seq = []
         rng = np.random.default_rng(1234)
         for _ in range(120):
-            legal = np.flatnonzero(obs[0, -67:] > 0.5)
+            legal = np.flatnonzero(obs[0, MASK_SLICE] > 0.5)
             act = int(rng.choice(legal))
             obs, rew, term, _, _ = em.step(np.array([act], dtype=np.int32))
             seq.append((act, float(rew[0]), int(term[0]), obs[0].tobytes()))

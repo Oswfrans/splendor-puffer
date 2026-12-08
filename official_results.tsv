@@ -1,0 +1,2 @@
+trial_id	git_diff_hash	init_ckpt	end_ckpt	seed	updates	learner_decisions	completed_games	train_sec	eval_sec	wr_random	wr_greedy	paired_delta_vs_base	ci_95	cap_rate	status
+r2_official	f91122455267294b	runs_official/r2_official/init.pt:20bb14098454	runs_official/r2_official/final.pt:e617bd3f3fd5	101	1161	4755456	147453	302.27	1.42	0.9980	0.9385	NA	NA	0.0000	baseline

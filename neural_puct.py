@@ -24,7 +24,7 @@ import numpy as np
 import torch
 
 from env import binding
-from env.splendor_env import SplendorEnv
+from env.splendor_env import NUM_ACTIONS, OBS_DIM, SplendorEnv
 from eval import (
     DEV_SEED_BASE,
     HOLDOUT_SEED_BASE,
@@ -33,9 +33,7 @@ from eval import (
     load_wrapped_policy,
     t_crit_95,
 )
-from wrapper import NUM_ACTIONS, MaskedPolicyWrapper
-
-OBS_DIM: int = 320
+from wrapper import MaskedPolicyWrapper
 
 
 def _make_move_seed(deal_seed: int, move_idx: int, player: int) -> int:

@@ -22,6 +22,7 @@ import pufferlib.pufferl as pufferl
 import pufferlib.vector
 import torch
 
+from env.splendor_env import OBS_DIM
 from eval import evaluate_checkpoint, load_wrapped_policy
 import selfplay
 from train import build_pufferl_config
@@ -187,7 +188,7 @@ def main() -> None:
     # Load explicit warm-start checkpoint & preserve its self-contained policy_source
     raw_init = torch.load(args.init_ckpt, map_location="cpu", weights_only=True)
     init_bundle_meta = {
-        "obs_dim": int(raw_init.get("obs_dim", 320)),
+        "obs_dim": int(raw_init.get("obs_dim", OBS_DIM)),
         "policy_config": dict(raw_init.get("policy_config", {})),
         "policy_source": raw_init["policy_source"],
     }

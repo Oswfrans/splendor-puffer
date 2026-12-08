@@ -30,7 +30,7 @@ import numpy as np
 import pufferlib
 import torch
 
-from env.splendor_env import SplendorEnv
+from env.splendor_env import NUM_ACTIONS, OBS_DIM, SplendorEnv
 from eval import (
     DEV_SEED_BASE,
     HOLDOUT_SEED_BASE,
@@ -38,9 +38,7 @@ from eval import (
     load_wrapped_policy,
     t_crit_95,
 )
-from wrapper import NUM_ACTIONS, MaskedPolicyWrapper, state_dict_sha256
-
-OBS_DIM: int = 320
+from wrapper import MaskedPolicyWrapper, state_dict_sha256
 
 
 @dataclass

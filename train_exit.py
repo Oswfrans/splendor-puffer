@@ -29,7 +29,7 @@ import torch
 import torch.nn.functional as F
 
 from env import binding
-from env.splendor_env import SplendorEnv
+from env.splendor_env import NUM_ACTIONS, OBS_DIM, OBS_META_START, SplendorEnv
 from eval import (
     _load_policy_module_from_source,
     evaluate_checkpoint,
@@ -37,9 +37,9 @@ from eval import (
 )
 from neural_puct import NeuralPUCTAgent, _make_move_seed, eval_neural_puct_vs_policy
 import selfplay
-from wrapper import NUM_ACTIONS, MaskedPolicyWrapper, file_sha256, state_dict_sha256
+from wrapper import MaskedPolicyWrapper, file_sha256, state_dict_sha256
 
-OBS_DIM: int = 320
+OBS_ROUND_IDX: int = OBS_META_START + 9
 # Strictly disjoint from dev (100_000..999_999) and holdout (1_000_000..~10_000_000)
 TRAIN_SEED_BASE: int = 50_000_000
 
@@ -211,7 +211,7 @@ def generate_puct_games(
                 lane_trajs[i].append((obs_i, pi_i, mover_i, q_i, qv_i))
 
                 # Play temperature: 1.0 on turns 0..11, 0.2 on 12..17, argmax 18+
-                turn_num = int(round(float(obs_i[250]) * 100.0))
+                turn_num = int(round(float(obs_i[OBS_ROUND_IDX]) * 100.0))
                 if turn_num <= 11:
                     probs = pi_i.astype(np.float64)
                     probs /= probs.sum()

@@ -203,6 +203,9 @@ static PyObject* splendor_state_to_pydict(const Splendor* env) {
     if (set_item_steal(d, "current_player", PyLong_FromLong(env->current_player)) < 0 ||
         set_item_steal(d, "learner_seat", PyLong_FromLong(env->learner_seat)) < 0 ||
         set_item_steal(d, "phase", PyLong_FromLong(env->phase)) < 0 ||
+        set_item_steal(d, "pending_buy_action", PyLong_FromLong(env->pending_buy_action)) < 0 ||
+        set_item_steal(d, "pending_pay", i8_list(env->pending_pay, 5)) < 0 ||
+        set_item_steal(d, "pending_gold", PyLong_FromLong(env->pending_gold)) < 0 ||
         set_item_steal(d, "half_turns", PyLong_FromLong(env->half_turns)) < 0 ||
         set_item_steal(d, "final_round", PyLong_FromLong(env->final_round)) < 0 ||
         set_item_steal(d, "done", PyLong_FromLong(env->done)) < 0 ||
@@ -391,8 +394,23 @@ static int splendor_state_from_pydict(Splendor* env, PyObject* d) {
         tmp.learner_seat = (int8_t)lv;
     }
     if ((v = PyDict_GetItemString(d, "phase"))) {
-        if (parse_int_range(v, 0, 1, "phase", &lv) < 0) return -1;
+        if (parse_int_range(v, 0, 3, "phase", &lv) < 0) return -1;
         tmp.phase = (int8_t)lv;
+    }
+    if ((v = PyDict_GetItemString(d, "pending_buy_action"))) {
+        if (parse_int_range(v, -1, 44, "pending_buy_action", &lv) < 0) return -1;
+        if (lv != -1 && lv < 30) {
+            PyErr_Format(PyExc_ValueError, "pending_buy_action=%ld must be -1 or in [30, 44]", lv);
+            return -1;
+        }
+        tmp.pending_buy_action = (int8_t)lv;
+    }
+    if ((v = PyDict_GetItemString(d, "pending_pay"))) {
+        if (read_seq_i8_checked(v, tmp.pending_pay, 5, 0, 7, "pending_pay") < 0) return -1;
+    }
+    if ((v = PyDict_GetItemString(d, "pending_gold"))) {
+        if (parse_int_range(v, 0, 5, "pending_gold", &lv) < 0) return -1;
+        tmp.pending_gold = (int8_t)lv;
     }
     if ((v = PyDict_GetItemString(d, "half_turns"))) {
         if (parse_int_range(v, 0, SPLENDOR_MAX_HALF_TURNS, "half_turns", &lv) < 0) return -1;
@@ -1480,7 +1498,7 @@ static PyObject* py_puct_select_leaves(PyObject* self, PyObject* args) {
     if (!PyArray_ISCONTIGUOUS(obs_arr) || PyArray_TYPE(obs_arr) != NPY_FLOAT32 ||
         PyArray_NDIM(obs_arr) != 2 || PyArray_DIM(obs_arr, 0) != batch->num_envs ||
         PyArray_DIM(obs_arr, 1) != SPLENDOR_OBS_DIM) {
-        PyErr_SetString(PyExc_ValueError, "obs_out must be contiguous float32 of shape (num_envs, 320)");
+        PyErr_Format(PyExc_ValueError, "obs_out must be contiguous float32 of shape (num_envs, %d)", SPLENDOR_OBS_DIM);
         return NULL;
     }
     if (!PyArray_ISCONTIGUOUS(need_arr) || PyArray_TYPE(need_arr) != NPY_UINT8 ||
@@ -1522,7 +1540,7 @@ static PyObject* py_puct_backup(PyObject* self, PyObject* args) {
     if (PyArray_NDIM(priors_arr) != 2 || PyArray_DIM(priors_arr, 0) != batch->num_envs ||
         PyArray_DIM(priors_arr, 1) != SPLENDOR_NUM_ACTIONS) {
         Py_DECREF(priors_arr);
-        PyErr_SetString(PyExc_ValueError, "priors must be float32 of shape (num_envs, 67)");
+        PyErr_Format(PyExc_ValueError, "priors must be float32 of shape (num_envs, %d)", SPLENDOR_NUM_ACTIONS);
         return NULL;
     }
 
@@ -1608,7 +1626,7 @@ static PyObject* py_puct_root_policy(PyObject* self, PyObject* args) {
     if (!PyArray_ISCONTIGUOUS(pol_arr) || PyArray_TYPE(pol_arr) != NPY_FLOAT32 ||
         PyArray_NDIM(pol_arr) != 2 || PyArray_DIM(pol_arr, 0) != batch->num_envs ||
         PyArray_DIM(pol_arr, 1) != SPLENDOR_NUM_ACTIONS) {
-        PyErr_SetString(PyExc_ValueError, "policy_out must be contiguous float32 of shape (num_envs, 67)");
+        PyErr_Format(PyExc_ValueError, "policy_out must be contiguous float32 of shape (num_envs, %d)", SPLENDOR_NUM_ACTIONS);
         return NULL;
     }
 

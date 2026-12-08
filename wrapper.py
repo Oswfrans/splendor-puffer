@@ -22,7 +22,8 @@ import pufferlib.pytorch
 import torch
 from torch import nn
 
-NUM_ACTIONS: int = 67
+from env.splendor_env import NUM_ACTIONS
+
 MASK_FILL_VALUE: float = -1e9
 
 
@@ -162,7 +163,7 @@ def assert_ppo_ratio_unity(trainer: Any, tol: float = 1e-5) -> dict[str, float |
     if not all_actions_legal:
         bad_count = int((~gathered_legal).sum().item())
         raise AssertionError(
-            f"Rollout buffer contains {bad_count} illegal actions under obs[..., -67:]!"
+            f"Rollout buffer contains {bad_count} illegal actions under obs[..., -{NUM_ACTIONS}:]!"
         )
 
     # Recompute in minibatch-sized chunks matching PuffeRL.train().

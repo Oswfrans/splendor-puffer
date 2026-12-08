@@ -24,6 +24,13 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from env.splendor_env import (
+    NUM_ACTIONS,
+    OBS_DIM,
+    OBS_LEGAL_MASK_START,
+    OBS_META_START,
+)
+
 POLICY_CONFIG: dict[str, Any] = {
     "hidden_size": 384,
     "card_dim": 96,
@@ -108,8 +115,8 @@ class EntityAttentionSplendorPolicy(nn.Module):
 
     def __init__(
         self,
-        obs_dim: int = 320,
-        num_actions: int = 67,
+        obs_dim: int = OBS_DIM,
+        num_actions: int = NUM_ACTIONS,
         hidden_size: int = 384,
         card_dim: int = 96,
         noble_dim: int = 48,
@@ -158,7 +165,8 @@ class EntityAttentionSplendorPolicy(nn.Module):
         )
 
         # Global input
-        global_in = 6 + 13 + 14 + 18 + 4 + num_actions + 5 + 3 * card_dim + 2 * noble_dim
+        meta_dim = OBS_LEGAL_MASK_START - OBS_META_START
+        global_in = 6 + 13 + 14 + 18 + meta_dim + num_actions + 5 + 3 * card_dim + 2 * noble_dim
         self.global_in_proj = nn.Sequential(
             pufferlib.pytorch.layer_init(nn.Linear(global_in, hidden_size), std=float(np.sqrt(2.0))),
             nn.LayerNorm(hidden_size),
@@ -178,6 +186,12 @@ class EntityAttentionSplendorPolicy(nn.Module):
         self.g_to_res = pufferlib.pytorch.layer_init(nn.Linear(hidden_size, card_dim), std=float(np.sqrt(2.0)))
         self.buy_card_head = pufferlib.pytorch.layer_init(nn.Linear(card_dim, 1), std=0.01)
         self.res_card_head = pufferlib.pytorch.layer_init(nn.Linear(card_dim, 1), std=0.01)
+
+        # Official rules heads: 67..69 PICK_NOBLE, 70..74 PAY_GOLD_SUB, 75 PAY_GOLD_CONFIRM
+        self.g_to_noble = pufferlib.pytorch.layer_init(nn.Linear(hidden_size, noble_dim), std=float(np.sqrt(2.0)))
+        self.noble_pick_head = pufferlib.pytorch.layer_init(nn.Linear(noble_dim, 1), std=0.01)
+        self.pay_gold_sub_head = pufferlib.pytorch.layer_init(nn.Linear(hidden_size, 5), std=0.01)
+        self.pay_gold_confirm_head = pufferlib.pytorch.layer_init(nn.Linear(hidden_size, 1), std=0.01)
 
         # Dedicated 2-layer Value Head
         self.value_head = nn.Sequential(
@@ -201,8 +215,8 @@ class EntityAttentionSplendorPolicy(nn.Module):
         self_res = observations[:, 181:217].reshape(bsz, 3, 12)
         opp_core = observations[:, 217:231]
         opp_res_flat = observations[:, 231:249]
-        meta = observations[:, 249:253]
-        legal_mask = observations[:, 253:320]
+        meta = observations[:, OBS_META_START:OBS_LEGAL_MASK_START]
+        legal_mask = observations[:, OBS_LEGAL_MASK_START : OBS_LEGAL_MASK_START + self.num_actions]
 
         cards = torch.cat([board_cards, self_res], dim=1)
         present = cards[..., 0:1]
@@ -295,14 +309,30 @@ class EntityAttentionSplendorPolicy(nn.Module):
         discard_bias[:, 3:8] = -gem_util
         tail_logits = tail_logits + discard_bias
 
-        raw_logits = torch.cat([take_logits, buy_logits, res_logits, tail_logits], dim=-1)
+        noble_ctx = F.gelu(noble_emb + self.g_to_noble(g).unsqueeze(1))
+        noble_pick_logits = self.noble_pick_head(noble_ctx).squeeze(-1)
+        pay_gold_sub_logits = self.pay_gold_sub_head(g) + gem_util
+        pay_gold_confirm_logit = self.pay_gold_confirm_head(g)
+
+        raw_logits = torch.cat(
+            [
+                take_logits,
+                buy_logits,
+                res_logits,
+                tail_logits,
+                noble_pick_logits,
+                pay_gold_sub_logits,
+                pay_gold_confirm_logit,
+            ],
+            dim=-1,
+        )
         value = self.value_head(g)
         return raw_logits, value
 
 
 def build_policy(
-    obs_dim: int,
-    num_actions: int = 67,
+    obs_dim: int = OBS_DIM,
+    num_actions: int = NUM_ACTIONS,
     **overrides: Any,
 ) -> nn.Module:
     cfg = {**POLICY_CONFIG, **overrides}

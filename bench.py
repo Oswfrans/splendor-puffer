@@ -73,6 +73,8 @@ def bench_vector_env(
     seed: int = 123,
 ) -> dict:
     """Measure vectorized Python+C SplendorEnv throughput with legal random actions."""
+    from env.splendor_env import MASK_SLICE, NUM_ACTIONS, SplendorEnv
+
     env = SplendorEnv(
         num_envs=num_envs,
         opponent=opponent,
@@ -91,14 +93,14 @@ def bench_vector_env(
 
     # Warmup
     for _ in range(10):
-        mask = obs[:, -67:]
+        mask = obs[:, MASK_SLICE]
         scores = rng.random(mask.shape, dtype=np.float32) * mask - (1.0 - mask) * 1e9
         actions = scores.argmax(axis=-1).astype(np.int32)
         obs, rewards, terminals, truncations, infos = env.step(actions)
 
     t0 = time.perf_counter()
     for _ in range(num_iters):
-        mask = obs[:, -67:]
+        mask = obs[:, MASK_SLICE]
         # Fast vectorized uniform legal action sampling
         scores = rng.random(mask.shape, dtype=np.float32) * mask - (1.0 - mask)
         actions = scores.argmax(axis=-1).astype(np.int32)

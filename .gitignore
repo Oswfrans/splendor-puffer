@@ -1,5 +1,6 @@
 .venv/
 runs/
+runs_official/
 trials/
 replays/
 __pycache__/
