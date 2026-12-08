@@ -3,8 +3,10 @@ runs/
 runs_official/
 trials/
 replays/
+resources
 __pycache__/
 *.py[cod]
 *.so
 *.pt
+!checkpoints/r4_official_g10.pt
 *.log

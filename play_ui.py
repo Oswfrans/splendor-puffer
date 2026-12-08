@@ -37,7 +37,9 @@ from env.splendor_env import (
 from eval import load_wrapped_policy
 from replay import format_action
 
-DEFAULT_CKPT = ROOT / "runs_official" / "r4_official_g10" / "final.pt"
+_PACKAGED_CKPT = ROOT / "checkpoints" / "r4_official_g10.pt"
+_RUNS_CKPT = ROOT / "runs_official" / "r4_official_g10" / "final.pt"
+DEFAULT_CKPT = _PACKAGED_CKPT if _PACKAGED_CKPT.exists() else _RUNS_CKPT
 
 CARDS = binding.get_cards()
 NOBLES = binding.get_nobles()

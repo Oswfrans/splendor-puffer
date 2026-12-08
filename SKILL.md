@@ -1,6 +1,6 @@
 # Splendor-Puffer Autoresearch Skill (Git Ratchet)
 
-Use this procedure to run disciplined autoresearch trials on 2-player **Splendor-Standard-Lite** in `/home/oswin/Projects/makotec/splendor-puffer/`.
+Use this procedure to run disciplined autoresearch trials on 2-player **Splendor-Standard-Lite** in ``.
 
 ## Mutable vs. Immutable Boundary
 
@@ -31,7 +31,7 @@ Use this procedure to run disciplined autoresearch trials on 2-player **Splendor
 ## Commands
 
 ```bash
-PY=/home/oswin/Projects/makotec/splendor-puffer/.venv/bin/python
+PY=.venv/bin/python
 
 # 1. Baseline calibration (repeat with >=2 seeds)
 $PY runner.py --trial-id base_s101 --seed 101 --budget-sec 120 --dev-deals 256 --set-baseline

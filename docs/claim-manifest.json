@@ -1,0 +1,2020 @@
+{
+  "manifest_version": "1.0.0",
+  "generated_date": "2026-12-08",
+  "repo_path": "splendor-puffer",
+  "git_commit": "85d83e5fa1539f649be35ca123ad7774435e2a2d",
+  "strict_rule_separation_notice": "All metrics below are strictly partitioned between Variant A ('Splendor-Standard-Lite', OBS_DIM=320, NUM_ACTIONS=67, runs/) and Variant B ('Official Space Cowboys 2-Player Splendor', PAY_GOLD + PICK_NOBLE, OBS_DIM=337, NUM_ACTIONS=76, runs_official/). NEVER blend Lite numbers with Official numbers.",
+  "hardware_and_software": {
+    "cpu": "AMD Ryzen AI Max+ 395 (32 threads; PyTorch tuned to 8 threads for small-batch CPU PPO/PUCT)",
+    "gpu_used": false,
+    "gpu_note": "No /opt/rocm installed on host; all training, self-play, and evaluation ran 100% on CPU.",
+    "python": "CPython 3.12.15",
+    "pufferlib": "3.0.0",
+    "torch": "2.15.0+cpu",
+    "numpy": "1.26.4",
+    "cython": "3.3.2",
+    "compiler": "gcc -O3 -std=c99 -Wall -Wextra (0 warnings)"
+  },
+  "credits_and_inspirations": {
+    "pufferlib": "PufferLib 3.0.0 Ocean native C environment & PuffeRL vectorized PPO trainer",
+    "game_autoresearch": "Immutable outer git-ratchet & paired-eval autoresearch methodology",
+    "perfect_play_sim": "@PerfectPlaySim ('The Splendor Tip That Lost the Most (332 Million Games)', https://youtu.be/ZEG56_NpgGs): 2P heuristic study showing doubling noble value gains +3 to +8 wins/100 among low-reserve heuristics, doubling Tier 2 loses up to 2/100, and doubling Tier 3 loses at all 11 tables."
+  },
+  "verification_gates": {
+    "official_cards_and_nobles": "Exact match to official Space Cowboys 90-card deck (40 T1 / 30 T2 / 20 T3; 5/55/80 pts; [117]*5 costs) & 10 nobles ([17]*5 reqs)",
+    "card_id_conservation": "90-card bijection conserved on every step across 100 full games (4,807 steps, random & greedy)",
+    "gem_conservation": "bank[c]+p0[c]+p1[c]==4 (5 gold) & sum(gems)<=10 on non-discard turns across 10,001 rollouts (490,112 steps)",
+    "golden_fixtures": 9,
+    "golden_fixture_list": [
+      "Take-1 when <=2 colors remain (illegal at 3)",
+      "Zero-gold reservation & 3-reserve cap",
+      "Exhausted-tier refill",
+      "Discard sub-step back to 10 retaining learner turn",
+      "Single eligible noble auto-claim pushing across 15",
+      "Both final-seat cases (P1 triggers >=15 -> P2 replies win/loss/tie + card tiebreak)",
+      "Forced win and forced loss from both Seat 0 and Seat 1",
+      "Official PAY_GOLD (discretionary gold substitution, confirm, auto-commit, fast-path skip)",
+      "Official PICK_NOBLE (2 eligible nobles -> higher-index pick, leaves other noble, triggers endgame)"
+    ],
+    "scalar_vs_vector_parity": "Bit-identical obs/rewards/terminals across 2-lane simultaneous terminate+auto-reset vs 1-action discard",
+    "ppo_ratio_unity": "max|ratio - 1.0| = 2.38e-07 (Greedy) and 0.00e+00 (SelfPlayVecEnv) <= 1e-5 before optimizer step",
+    "mcts_and_puct_hidden_card_invariance": "64 distinct mid-game positions (89-97 opponent blind-reserve swaps + hidden deck shuffles + RNG flips) -> 100% exact action match",
+    "mirror_symmetry": "Exact 50.00% paired winrate (seat0 + seat1 == 1.0 on every deal) for both raw self-play and Neural-PUCT(32)",
+    "independent_audit": "Codex Astra 6.2 (codex exec -m gpt-6.2-astra) audited every phase with 0 P0 findings and 240/240 live game reproduction on Official G10"
+  },
+  "official_space_cowboys_337_76": {
+    "rules_label": "100% Official Space Cowboys 2-Player Splendor (PAY_GOLD + PICK_NOBLE, 100-round turn cap never hit in eval)",
+    "obs_dim": 337,
+    "num_actions": 76,
+    "throughput_bench_py": {
+      "raw_c_greedy_transitions_per_sec": 4818330,
+      "raw_c_greedy_decisions_per_sec": 3830547,
+      "raw_c_greedy_games_per_min": 4910378,
+      "raw_c_random_transitions_per_sec": 4956310,
+      "raw_c_random_decisions_per_sec": 3229098,
+      "raw_c_random_games_per_min": 3821637,
+      "vec64_greedy_decisions_per_sec": 1729232,
+      "vec64_greedy_games_per_min": 2169915,
+      "vec64_random_decisions_per_sec": 1619868,
+      "vec64_random_games_per_min": 1911951,
+      "source_path": "bench.py"
+    },
+    "mcts_strength_gate": {
+      "matchup": "MctsBot(64) vs GreedyBot",
+      "num_deals": 256,
+      "num_games": 512,
+      "winrate": 0.8086,
+      "ci_95": [
+        0.7725,
+        0.8447
+      ],
+      "seat0": 0.7969,
+      "seat1": 0.8203,
+      "cap_rate": 0.0,
+      "games_per_sec": 320.6,
+      "source_path": "env/test_mcts.py"
+    },
+    "checkpoints": {
+      "r2_official": {
+        "path": "runs_official/r2_official/final.pt",
+        "num_params": 193192,
+        "state_sha256": "2c63cabe06d280eb3db122d51de17fd2bc4cb6ffe7eeb122307b18544a44a438",
+        "file_sha256": "e617bd3f3fd531ac8e23035e929d12fb39fe5b0ca9ac7a922648f344a3d7ce9b",
+        "file_bytes": 796889
+      },
+      "r3_official": {
+        "path": "runs_official/r3_official/final.pt",
+        "num_params": 193192,
+        "state_sha256": "aa5640422209536e87218b5efdf852d2fde77066921bbb9524a18ae67e21d8c6",
+        "file_sha256": "3d10e53c195251697812b70b3ed0cd53fca5a21b042c3b2b69b085449a8bfbd4",
+        "file_bytes": 796953
+      },
+      "r4_official_g03": {
+        "path": "runs_official/r4_official_g03/final.pt",
+        "num_params": 1147064,
+        "state_sha256": "ec6034bf6b15b803b1a73df869861d92be759a9a867c51daf216a0937d893c31",
+        "file_sha256": "4bd6a4639ccc9b61e3c1477991d16d7cc52e3b5803dacc991d557214e314f2e9",
+        "file_bytes": 4631413
+      },
+      "r4_official_g10": {
+        "path": "runs_official/r4_official_g10/final.pt",
+        "num_params": 1147064,
+        "state_sha256": "eea66dce933af87b802441f3d9f67cdc1eefc7390142c022d18690beab3737f3",
+        "file_sha256": "079124734293aed3d48e9abfe44d039f50fc100933e027858b5b4df3b880058c",
+        "file_bytes": 4631413
+      }
+    },
+    "exit_flywheel_summary": {
+      "generations": 10,
+      "promoted_count": 8,
+      "total_puct_games": 36000,
+      "total_positions": 2403521,
+      "policy_loss_progression": {
+        "G01": 0.9093,
+        "G03": 0.8813,
+        "G06": 0.824,
+        "G08": 0.7849,
+        "G10": 0.7449
+      },
+      "dev_vs_r3_progression": {
+        "G01": 0.5352,
+        "G03": 0.5508,
+        "G06": 0.6895,
+        "G08": 0.7305,
+        "G10": 0.7715
+      },
+      "dev_raw_vs_mcts256_progression": {
+        "G01": 0.6562,
+        "G03": 0.75,
+        "G06": 0.7734,
+        "G08": 0.7969,
+        "G10": 0.8555
+      },
+      "source_path": "official_exit_results.tsv",
+      "rows": [
+        {
+          "gen": "G01",
+          "ckpt": "runs_official/exit_flywheel/ckpts/gen_001.pt",
+          "ckpt_sha": "6d4c7fab928f",
+          "puct_sims": "64",
+          "games_gen": "4000",
+          "positions_gen": "263771",
+          "buffer_positions": "263771",
+          "gen_sec": "285.0",
+          "train_sec": "236.9",
+          "policy_loss": "0.9093",
+          "value_loss": "0.1790",
+          "dev_wr_vs_champ": "0.5352",
+          "dev_wr_vs_r3": "0.5352",
+          "dev_wr_mcts256": "0.6562",
+          "dev_puct64_vs_champ": "0.6172",
+          "cap_rate": "0.0000",
+          "promoted": "yes"
+        },
+        {
+          "gen": "G02",
+          "ckpt": "runs_official/exit_flywheel/ckpts/gen_002.pt",
+          "ckpt_sha": "e808da8654bb",
+          "puct_sims": "96",
+          "games_gen": "2000",
+          "positions_gen": "132740",
+          "buffer_positions": "396511",
+          "gen_sec": "1399.6",
+          "train_sec": "234.2",
+          "policy_loss": "0.8936",
+          "value_loss": "0.1774",
+          "dev_wr_vs_champ": "0.5488",
+          "dev_wr_vs_r3": "0.5547",
+          "dev_wr_mcts256": "0.7344",
+          "dev_puct64_vs_champ": "0.5938",
+          "cap_rate": "0.0000",
+          "promoted": "yes"
+        },
+        {
+          "gen": "G03",
+          "ckpt": "runs_official/exit_flywheel/ckpts/gen_003.pt",
+          "ckpt_sha": "4bd6a4639ccc",
+          "puct_sims": "96",
+          "games_gen": "2000",
+          "positions_gen": "133195",
+          "buffer_positions": "529706",
+          "gen_sec": "1035.8",
+          "train_sec": "143.5",
+          "policy_loss": "0.8813",
+          "value_loss": "0.1755",
+          "dev_wr_vs_champ": "0.5352",
+          "dev_wr_vs_r3": "0.5508",
+          "dev_wr_mcts256": "0.7500",
+          "dev_puct64_vs_champ": "0.5000",
+          "cap_rate": "0.0000",
+          "promoted": "yes"
+        },
+        {
+          "gen": "G04",
+          "ckpt": "runs_official/exit_flywheel/ckpts/gen_004.pt",
+          "ckpt_sha": "3a3a76efcf64",
+          "puct_sims": "96",
+          "games_gen": "4000",
+          "positions_gen": "264750",
+          "buffer_positions": "794456",
+          "gen_sec": "1073.8",
+          "train_sec": "329.2",
+          "policy_loss": "0.8702",
+          "value_loss": "0.1770",
+          "dev_wr_vs_champ": "0.5215",
+          "dev_wr_vs_r3": "0.6230",
+          "dev_wr_mcts256": "0.7578",
+          "dev_puct64_vs_champ": "0.5391",
+          "cap_rate": "0.0000",
+          "promoted": "yes"
+        },
+        {
+          "gen": "G05",
+          "ckpt": "runs_official/exit_flywheel/ckpts/gen_005.pt",
+          "ckpt_sha": "4b7672b4a50d",
+          "puct_sims": "96",
+          "games_gen": "4000",
+          "positions_gen": "265612",
+          "buffer_positions": "796297",
+          "gen_sec": "849.1",
+          "train_sec": "361.4",
+          "policy_loss": "0.8478",
+          "value_loss": "0.1819",
+          "dev_wr_vs_champ": "0.5410",
+          "dev_wr_vs_r3": "0.6660",
+          "dev_wr_mcts256": "0.7812",
+          "dev_puct64_vs_champ": "0.5703",
+          "cap_rate": "0.0000",
+          "promoted": "yes"
+        },
+        {
+          "gen": "G06",
+          "ckpt": "runs_official/exit_flywheel/ckpts/gen_006.pt",
+          "ckpt_sha": "bdde3b5c8dc6",
+          "puct_sims": "96",
+          "games_gen": "4000",
+          "positions_gen": "266843",
+          "buffer_positions": "800000",
+          "gen_sec": "1007.2",
+          "train_sec": "350.2",
+          "policy_loss": "0.8240",
+          "value_loss": "0.1834",
+          "dev_wr_vs_champ": "0.5742",
+          "dev_wr_vs_r3": "0.6895",
+          "dev_wr_mcts256": "0.7734",
+          "dev_puct64_vs_champ": "0.5430",
+          "cap_rate": "0.0000",
+          "promoted": "yes"
+        },
+        {
+          "gen": "G07",
+          "ckpt": "runs_official/exit_flywheel/ckpts/gen_007.pt",
+          "ckpt_sha": "f4a4534ed13e",
+          "puct_sims": "96",
+          "games_gen": "4000",
+          "positions_gen": "266519",
+          "buffer_positions": "800000",
+          "gen_sec": "915.1",
+          "train_sec": "412.1",
+          "policy_loss": "0.8008",
+          "value_loss": "0.1831",
+          "dev_wr_vs_champ": "0.4785",
+          "dev_wr_vs_r3": "0.6992",
+          "dev_wr_mcts256": "0.7734",
+          "dev_puct64_vs_champ": "NA",
+          "cap_rate": "0.0000",
+          "promoted": "no"
+        },
+        {
+          "gen": "G08",
+          "ckpt": "runs_official/exit_flywheel/ckpts/gen_008.pt",
+          "ckpt_sha": "bf215f2ee082",
+          "puct_sims": "128",
+          "games_gen": "4000",
+          "positions_gen": "268293",
+          "buffer_positions": "800000",
+          "gen_sec": "1420.2",
+          "train_sec": "211.1",
+          "policy_loss": "0.7849",
+          "value_loss": "0.1918",
+          "dev_wr_vs_champ": "0.5430",
+          "dev_wr_vs_r3": "0.7305",
+          "dev_wr_mcts256": "0.7969",
+          "dev_puct64_vs_champ": "0.5195",
+          "cap_rate": "0.0000",
+          "promoted": "yes"
+        },
+        {
+          "gen": "G09",
+          "ckpt": "runs_official/exit_flywheel/ckpts/gen_009.pt",
+          "ckpt_sha": "a1dcf59639af",
+          "puct_sims": "128",
+          "games_gen": "4000",
+          "positions_gen": "267630",
+          "buffer_positions": "800000",
+          "gen_sec": "986.1",
+          "train_sec": "222.8",
+          "policy_loss": "0.7603",
+          "value_loss": "0.1907",
+          "dev_wr_vs_champ": "0.4863",
+          "dev_wr_vs_r3": "0.7676",
+          "dev_wr_mcts256": "0.8320",
+          "dev_puct64_vs_champ": "NA",
+          "cap_rate": "0.0000",
+          "promoted": "no"
+        },
+        {
+          "gen": "G10",
+          "ckpt": "runs_official/exit_flywheel/ckpts/gen_010.pt",
+          "ckpt_sha": "079124734293",
+          "puct_sims": "128",
+          "games_gen": "4000",
+          "positions_gen": "267532",
+          "buffer_positions": "800000",
+          "gen_sec": "1096.7",
+          "train_sec": "315.8",
+          "policy_loss": "0.7449",
+          "value_loss": "0.1944",
+          "dev_wr_vs_champ": "0.5762",
+          "dev_wr_vs_r3": "0.7715",
+          "dev_wr_mcts256": "0.8555",
+          "dev_puct64_vs_champ": "0.4570",
+          "cap_rate": "0.0000",
+          "promoted": "yes"
+        }
+      ]
+    },
+    "benchmark_holdout_note": "Shared benchmark holdout deals 1_000_000.. (strictly disjoint from dev 100_000.. and ExIt training 50_000_000..; all G04..G10 training & promotion gated strictly on dev, while 1_000_000..1_000_255 was previously evaluated for G03 before commissioning G04..G10).",
+    "holdout_g10": {
+      "raw_vs_r3_official": {
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 512,
+        "num_games": 1024,
+        "puct_sims_a": 0,
+        "puct_sims_b": 0,
+        "winrate": 0.751953,
+        "ci_95": [
+          0.726754,
+          0.777152
+        ],
+        "ci_95_half": 0.025199,
+        "seat0": 0.75,
+        "seat1": 0.753906,
+        "cap_rate": 0.0,
+        "source_path": "runs_official/holdout_g10_vs_r3_raw.json"
+      },
+      "raw_vs_g03": {
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 256,
+        "num_games": 512,
+        "puct_sims_a": 0,
+        "puct_sims_b": 0,
+        "winrate": 0.662109,
+        "ci_95": [
+          0.622325,
+          0.701894
+        ],
+        "ci_95_half": 0.039784,
+        "seat0": 0.658203,
+        "seat1": 0.666016,
+        "cap_rate": 0.0,
+        "source_path": "runs_official/holdout_g10_vs_g03_raw.json"
+      },
+      "raw_vs_greedy": {
+        "opponent": "greedy",
+        "mcts_sims": null,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 256,
+        "num_games": 512,
+        "winrate": 0.941406,
+        "ci_95": [
+          0.921667,
+          0.961146
+        ],
+        "ci_95_half": 0.019739,
+        "seat0": 0.910156,
+        "seat1": 0.972656,
+        "cap_rate": 0.0,
+        "source_path": "runs_official/holdout_g10_heuristics.json"
+      },
+      "raw_vs_noble": {
+        "opponent": "noble",
+        "mcts_sims": null,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 256,
+        "num_games": 512,
+        "winrate": 0.962891,
+        "ci_95": [
+          0.946804,
+          0.978977
+        ],
+        "ci_95_half": 0.016087,
+        "seat0": 0.960938,
+        "seat1": 0.964844,
+        "cap_rate": 0.0,
+        "source_path": "runs_official/holdout_g10_heuristics.json"
+      },
+      "raw_vs_mcts256": {
+        "opponent": "mcts",
+        "mcts_sims": 256,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 64,
+        "num_games": 128,
+        "winrate": 0.835938,
+        "ci_95": [
+          0.773993,
+          0.897882
+        ],
+        "ci_95_half": 0.061945,
+        "seat0": 0.796875,
+        "seat1": 0.875,
+        "cap_rate": 0.0,
+        "source_path": "runs_official/holdout_g10_raw_mcts256.json",
+        "paired_delta_vs_baseline": {
+          "delta": 0.09375,
+          "ci_95": [
+            -0.003553,
+            0.191053
+          ],
+          "ci_95_half": 0.097303
+        }
+      },
+      "raw_vs_mcts512": {
+        "opponent": "mcts",
+        "mcts_sims": 512,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 64,
+        "num_games": 128,
+        "winrate": 0.730469,
+        "ci_95": [
+          0.650792,
+          0.810146
+        ],
+        "ci_95_half": 0.079677,
+        "seat0": 0.710938,
+        "seat1": 0.75,
+        "cap_rate": 0.0,
+        "source_path": "runs_official/holdout_g10_raw_mcts512.json",
+        "paired_delta_vs_baseline": {
+          "delta": 0.113281,
+          "ci_95": [
+            0.013304,
+            0.213258
+          ],
+          "ci_95_half": 0.099977
+        }
+      },
+      "raw_vs_mcts1024": {
+        "opponent": "mcts",
+        "mcts_sims": 1024,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 64,
+        "num_games": 128,
+        "winrate": 0.78125,
+        "ci_95": [
+          0.706036,
+          0.856464
+        ],
+        "ci_95_half": 0.075214,
+        "seat0": 0.796875,
+        "seat1": 0.765625,
+        "cap_rate": 0.0,
+        "source_path": "runs_official/holdout_g10_raw_mcts1024.json",
+        "paired_delta_vs_baseline": {
+          "delta": 0.070312,
+          "ci_95": [
+            -0.024491,
+            0.165116
+          ],
+          "ci_95_half": 0.094804
+        }
+      },
+      "puct128_vs_g03_puct128": {
+        "opponent": "policy",
+        "mcts_sims": null,
+        "puct_sims": 128,
+        "puct_sims_b": 128,
+        "c_puct": 1.5,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 128,
+        "num_games": 256,
+        "winrate": 0.6875,
+        "ci_95": [
+          0.633423,
+          0.741577
+        ],
+        "ci_95_half": 0.054077,
+        "seat0": 0.734375,
+        "seat1": 0.640625,
+        "cap_rate": 0.0,
+        "games_per_sec": 2.4,
+        "source_path": "runs_official/holdout_g10_puct_vs_g03_puct.json"
+      },
+      "puct128_vs_mcts256": {
+        "opponent": "mcts",
+        "mcts_sims": 256,
+        "puct_sims": 128,
+        "puct_sims_b": null,
+        "c_puct": 1.5,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 64,
+        "num_games": 128,
+        "winrate": 0.875,
+        "ci_95": [
+          0.813267,
+          0.936733
+        ],
+        "ci_95_half": 0.061733,
+        "seat0": 0.921875,
+        "seat1": 0.828125,
+        "cap_rate": 0.0,
+        "games_per_sec": 6.83,
+        "source_path": "runs_official/holdout_g10_puct_mcts256.json",
+        "paired_delta_vs_baseline": {
+          "delta": -0.023438,
+          "ci_95": [
+            -0.109171,
+            0.062296
+          ],
+          "ci_95_half": 0.085734
+        }
+      },
+      "puct128_vs_mcts512": {
+        "opponent": "mcts",
+        "mcts_sims": 512,
+        "puct_sims": 128,
+        "puct_sims_b": null,
+        "c_puct": 1.5,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 64,
+        "num_games": 128,
+        "winrate": 0.90625,
+        "ci_95": [
+          0.853347,
+          0.959153
+        ],
+        "ci_95_half": 0.052903,
+        "seat0": 0.875,
+        "seat1": 0.9375,
+        "cap_rate": 0.0,
+        "games_per_sec": 5.43,
+        "source_path": "runs_official/holdout_g10_puct_mcts512.json",
+        "paired_delta_vs_baseline": {
+          "delta": 0.019531,
+          "ci_95": [
+            -0.049751,
+            0.088813
+          ],
+          "ci_95_half": 0.069282
+        }
+      },
+      "puct128_vs_mcts1024": {
+        "opponent": "mcts",
+        "mcts_sims": 1024,
+        "puct_sims": 128,
+        "puct_sims_b": null,
+        "c_puct": 1.5,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 64,
+        "num_games": 128,
+        "winrate": 0.886719,
+        "ci_95": [
+          0.829045,
+          0.944392
+        ],
+        "ci_95_half": 0.057673,
+        "seat0": 0.882812,
+        "seat1": 0.890625,
+        "cap_rate": 0.0,
+        "games_per_sec": 3.89,
+        "source_path": "runs_official/holdout_g10_puct_mcts1024.json",
+        "paired_delta_vs_baseline": {
+          "delta": 0.085938,
+          "ci_95": [
+            -0.006158,
+            0.178033
+          ],
+          "ci_95_half": 0.092096
+        }
+      }
+    },
+    "holdout_g03": {
+      "raw_vs_r3_official": {
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 256,
+        "num_games": 512,
+        "puct_sims_a": 0,
+        "puct_sims_b": 0,
+        "winrate": 0.624023,
+        "ci_95": [
+          0.582536,
+          0.665511
+        ],
+        "ci_95_half": 0.041488,
+        "seat0": 0.589844,
+        "seat1": 0.658203,
+        "cap_rate": 0.0,
+        "source_path": "runs_official/holdout_r4_vs_r3_raw.json"
+      },
+      "raw_vs_greedy": {
+        "opponent": "greedy",
+        "mcts_sims": null,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 256,
+        "num_games": 512,
+        "winrate": 0.925781,
+        "ci_95": [
+          0.902653,
+          0.94891
+        ],
+        "ci_95_half": 0.023128,
+        "seat0": 0.921875,
+        "seat1": 0.929688,
+        "cap_rate": 0.0,
+        "source_path": "runs_official/holdout_r4_heuristics.json"
+      },
+      "raw_vs_noble": {
+        "opponent": "noble",
+        "mcts_sims": null,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 256,
+        "num_games": 512,
+        "winrate": 0.929688,
+        "ci_95": [
+          0.906376,
+          0.952999
+        ],
+        "ci_95_half": 0.023311,
+        "seat0": 0.910156,
+        "seat1": 0.949219,
+        "cap_rate": 0.0,
+        "source_path": "runs_official/holdout_r4_heuristics.json"
+      },
+      "raw_vs_mcts256": {
+        "opponent": "mcts",
+        "mcts_sims": 256,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 64,
+        "num_games": 128,
+        "winrate": 0.742188,
+        "ci_95": [
+          0.663515,
+          0.82086
+        ],
+        "ci_95_half": 0.078672,
+        "seat0": 0.71875,
+        "seat1": 0.765625,
+        "cap_rate": 0.0,
+        "source_path": "runs_official/holdout_r4_raw_mcts256.json"
+      },
+      "raw_vs_mcts512": {
+        "opponent": "mcts",
+        "mcts_sims": 512,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 64,
+        "num_games": 128,
+        "winrate": 0.617188,
+        "ci_95": [
+          0.539276,
+          0.695099
+        ],
+        "ci_95_half": 0.077912,
+        "seat0": 0.578125,
+        "seat1": 0.65625,
+        "cap_rate": 0.007812,
+        "source_path": "runs_official/holdout_r4_raw_mcts512.json"
+      },
+      "raw_vs_mcts1024": {
+        "opponent": "mcts",
+        "mcts_sims": 1024,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 64,
+        "num_games": 128,
+        "winrate": 0.710938,
+        "ci_95": [
+          0.626957,
+          0.794918
+        ],
+        "ci_95_half": 0.083981,
+        "seat0": 0.71875,
+        "seat1": 0.703125,
+        "cap_rate": 0.0,
+        "source_path": "runs_official/holdout_r4_raw_mcts1024.json"
+      },
+      "puct128_vs_r3_puct128": {
+        "opponent": "policy",
+        "mcts_sims": null,
+        "puct_sims": 128,
+        "puct_sims_b": 128,
+        "c_puct": 1.5,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 64,
+        "num_games": 128,
+        "winrate": 0.742188,
+        "ci_95": [
+          0.666605,
+          0.81777
+        ],
+        "ci_95_half": 0.075583,
+        "seat0": 0.796875,
+        "seat1": 0.6875,
+        "cap_rate": 0.0,
+        "games_per_sec": 3.14,
+        "source_path": "runs_official/holdout_r4_puct_vs_r3_puct.json"
+      },
+      "puct128_vs_mcts256": {
+        "opponent": "mcts",
+        "mcts_sims": 256,
+        "puct_sims": 128,
+        "puct_sims_b": null,
+        "c_puct": 1.5,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 64,
+        "num_games": 128,
+        "winrate": 0.898438,
+        "ci_95": [
+          0.848764,
+          0.948111
+        ],
+        "ci_95_half": 0.049673,
+        "seat0": 0.890625,
+        "seat1": 0.90625,
+        "cap_rate": 0.0,
+        "games_per_sec": 4.96,
+        "source_path": "runs_official/holdout_r4_puct_mcts256.json"
+      },
+      "puct128_vs_mcts512": {
+        "opponent": "mcts",
+        "mcts_sims": 512,
+        "puct_sims": 128,
+        "puct_sims_b": null,
+        "c_puct": 1.5,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 64,
+        "num_games": 128,
+        "winrate": 0.886719,
+        "ci_95": [
+          0.827016,
+          0.946421
+        ],
+        "ci_95_half": 0.059703,
+        "seat0": 0.898438,
+        "seat1": 0.875,
+        "cap_rate": 0.0,
+        "games_per_sec": 5.28,
+        "source_path": "runs_official/holdout_r4_puct_mcts512.json"
+      },
+      "puct128_vs_mcts1024": {
+        "opponent": "mcts",
+        "mcts_sims": 1024,
+        "puct_sims": 128,
+        "puct_sims_b": null,
+        "c_puct": 1.5,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 64,
+        "num_games": 128,
+        "winrate": 0.800781,
+        "ci_95": [
+          0.723476,
+          0.878086
+        ],
+        "ci_95_half": 0.077305,
+        "seat0": 0.765625,
+        "seat1": 0.835938,
+        "cap_rate": 0.0,
+        "games_per_sec": 4.39,
+        "source_path": "runs_official/holdout_r4_puct_mcts1024.json"
+      }
+    },
+    "play_style_telemetry_64deals_128games_vs_mcts256": {
+      "r4_official_g10_raw": {
+        "winrate": 0.8359,
+        "win_rounds": 27.7,
+        "total_cards": 11.39,
+        "cards_by_tier": {
+          "T1": 5.45,
+          "T2": 4.48,
+          "T3": 1.46
+        },
+        "nobles_per_game": 0.11,
+        "pct_games_with_noble": 10.9,
+        "reserve_face_pct": 11.4,
+        "reserve_blind_pct": 2.7,
+        "discard_pct": 7.7,
+        "pay_gold_triggers": 187,
+        "pay_gold_discretionary_subs": 0,
+        "pay_gold_confirm_pct": 100.0,
+        "pick_noble_triggers": 1,
+        "pick_noble_slots": {
+          "2": 1
+        },
+        "win_moves_pct": {
+          "buy_t3": 33,
+          "buy_res": 28,
+          "buy_t2": 28,
+          "noble_trigger": 11
+        }
+      },
+      "r4_official_g10_puct128": {
+        "winrate": 0.875,
+        "win_rounds": 27.4,
+        "total_cards": 11.45,
+        "cards_by_tier": {
+          "T1": 5.67,
+          "T2": 4.2,
+          "T3": 1.57
+        },
+        "nobles_per_game": 0.2,
+        "pct_games_with_noble": 18.8,
+        "reserve_face_pct": 11.0,
+        "reserve_blind_pct": 2.5,
+        "discard_pct": 6.1,
+        "pay_gold_triggers": 205,
+        "pay_gold_discretionary_subs": 0,
+        "pay_gold_confirm_pct": 100.0,
+        "pick_noble_triggers": 2,
+        "pick_noble_slots": {
+          "0": 2
+        },
+        "win_moves_pct": {
+          "buy_t3": 29,
+          "buy_res": 27,
+          "buy_t2": 26,
+          "noble_trigger": 16,
+          "buy_t1": 2
+        }
+      },
+      "mcts256_same_256games": {
+        "pay_gold_discretionary_subs": 37,
+        "pay_gold_confirms": 248,
+        "pick_noble_triggers": 2
+      },
+      "combined_g10_pay_gold_summary": "0 / 392 (0.0%) discretionary gold substitutions across 256 games"
+    },
+    "replays": {
+      "g10_puct128_vs_mcts1024": {
+        "path": "replays/r4_official_vs_mcts1024.html",
+        "deal_seed": 1000000,
+        "seat": 0,
+        "score": "19-15",
+        "frames": 37,
+        "trace_moves": 76
+      }
+    }
+  },
+  "splendor_standard_lite_320_67": {
+    "rules_label": "Splendor-Standard-Lite (minimal-gold auto-payment, deterministic lowest-index noble; archived prior to Official Space Cowboys upgrade)",
+    "obs_dim": 320,
+    "num_actions": 67,
+    "checkpoints": {
+      "base_s1": {
+        "path": "runs/base_s1/final.pt",
+        "num_params": 166468,
+        "state_sha256": "4ae6a33d16b2661dbdd00e2cdf5aa061d31552a690706e5386e78e355e913963",
+        "file_sha256": "c9f6e0db4c0b579bb6fa1b5b1111f755a608e0bbcb7a8dd9b6a0aa8103e4d987",
+        "file_bytes": 674321
+      },
+      "r1_cand3_fast_entity": {
+        "path": "runs/cand3_fast_entity/final.pt",
+        "num_params": 166107,
+        "state_sha256": "47d70a7c94f5b1cd2b1e1f45e7b749ffe51f2b57edc51f3b7b6d5881292027a0",
+        "file_sha256": "573989e63018db487b0f5a020dcb5a4b4e503a48e46e200868905344222a8af2",
+        "file_bytes": 680817
+      },
+      "r2_final_600s": {
+        "path": "runs/r2_final_600s/final.pt",
+        "num_params": 181105,
+        "state_sha256": "a1dc2d6d29ce9ad355a38cf1386736f974a2607733d34afc2afb70e95951f8d6",
+        "file_sha256": "a3e32c113cdf04b72de110b82d4ddf23be1ddbc7dd51831f68b9247cbbfecd5a",
+        "file_bytes": 744681
+      },
+      "r3_selfplay": {
+        "path": "runs/r3_selfplay/final.pt",
+        "num_params": 181105,
+        "state_sha256": "bb645ebcbc61ea159975807cf98baf4c3747e7ff019e69cf2861394e29228856",
+        "file_sha256": "d58a70f51f054847a27ae2a6bc35b5778d3b8b5d4baf42d436d460c1fc11845b",
+        "file_bytes": 744745
+      },
+      "r4_exit_g10": {
+        "path": "runs/r4_exit/final.pt",
+        "num_params": 1119697,
+        "state_sha256": "ba102464a3b96531099e0fb5b16bc9aa8c4fb216ca7828a909fc81ab620e278f",
+        "file_sha256": "73eb03fedd61e910c8695e17bfe96311df1298eccd8e4ca9176ef55d92aa9acf",
+        "file_bytes": 4518069
+      }
+    },
+    "autoresearch_ppo_ratchet": {
+      "source_path": "results.tsv",
+      "rows": [
+        {
+          "trial_id": "base_s1",
+          "git_diff_hash": "14fc1eaa784515ee",
+          "init_ckpt": "runs/base_s1/init.pt:655a0c3087e2",
+          "end_ckpt": "runs/base_s1/final.pt:c9f6e0db4c0b",
+          "seed": "101",
+          "updates": "1435",
+          "learner_decisions": "5877760",
+          "completed_games": "29973",
+          "train_sec": "92.73",
+          "eval_sec": "2.27",
+          "wr_random": "0.0947",
+          "wr_greedy": "0.2510",
+          "paired_delta_vs_base": "NA",
+          "ci_95": "NA",
+          "cap_rate": "0.5898",
+          "status": "baseline"
+        },
+        {
+          "trial_id": "base_s2",
+          "git_diff_hash": "14fc1eaa784515ee",
+          "init_ckpt": "runs/base_s2/init.pt:c56e4b747dfc",
+          "end_ckpt": "runs/base_s2/final.pt:737fbdf076d0",
+          "seed": "202",
+          "updates": "1408",
+          "learner_decisions": "5767168",
+          "completed_games": "33668",
+          "train_sec": "93.81",
+          "eval_sec": "2.17",
+          "wr_random": "0.1270",
+          "wr_greedy": "0.2266",
+          "paired_delta_vs_base": "-0.0244",
+          "ci_95": "[-0.0811,+0.0323]",
+          "cap_rate": "0.5488",
+          "status": "revert"
+        },
+        {
+          "trial_id": "cand1_entity",
+          "git_diff_hash": "b0dbc59d9ae67055",
+          "init_ckpt": "runs/cand1_entity/init.pt:8d78324d8032",
+          "end_ckpt": "runs/cand1_entity/final.pt:210104c15991",
+          "seed": "101",
+          "updates": "461",
+          "learner_decisions": "1888256",
+          "completed_games": "15117",
+          "train_sec": "93.61",
+          "eval_sec": "5.02",
+          "wr_random": "0.1611",
+          "wr_greedy": "0.2812",
+          "paired_delta_vs_base": "+0.0303",
+          "ci_95": "[-0.0346,+0.0952]",
+          "cap_rate": "0.6699",
+          "status": "revert"
+        },
+        {
+          "trial_id": "cand2_shaping_ppo",
+          "git_diff_hash": "0c49b3766168d470",
+          "init_ckpt": "runs/cand2_shaping_ppo/init.pt:655a0c3087e2",
+          "end_ckpt": "runs/cand2_shaping_ppo/final.pt:f232c63a6523",
+          "seed": "101",
+          "updates": "924",
+          "learner_decisions": "3784704",
+          "completed_games": "111302",
+          "train_sec": "92.74",
+          "eval_sec": "1.52",
+          "wr_random": "0.9785",
+          "wr_greedy": "0.4727",
+          "paired_delta_vs_base": "+0.2217",
+          "ci_95": "[+0.1607,+0.2826]",
+          "cap_rate": "0.0000",
+          "status": "keep"
+        },
+        {
+          "trial_id": "cand3_fast_entity",
+          "git_diff_hash": "1c3d7f5267e93ad9",
+          "init_ckpt": "runs/cand3_fast_entity/init.pt:f64c13bb4217",
+          "end_ckpt": "runs/cand3_fast_entity/final.pt:573989e63018",
+          "seed": "101",
+          "updates": "374",
+          "learner_decisions": "1531904",
+          "completed_games": "42577",
+          "train_sec": "93.65",
+          "eval_sec": "1.87",
+          "wr_random": "0.9648",
+          "wr_greedy": "0.5898",
+          "paired_delta_vs_base": "+0.1172",
+          "ci_95": "[+0.0568,+0.1776]",
+          "cap_rate": "0.0000",
+          "status": "keep"
+        },
+        {
+          "trial_id": "cand4_entity_tuned",
+          "git_diff_hash": "aa8242d5b2287744",
+          "init_ckpt": "runs/cand4_entity_tuned/init.pt:f64c13bb4217",
+          "end_ckpt": "runs/cand4_entity_tuned/final.pt:a0d2766dff98",
+          "seed": "101",
+          "updates": "527",
+          "learner_decisions": "2158592",
+          "completed_games": "13376",
+          "train_sec": "94.11",
+          "eval_sec": "6.33",
+          "wr_random": "0.0801",
+          "wr_greedy": "0.2051",
+          "paired_delta_vs_base": "-0.3848",
+          "ci_95": "[-0.4474,-0.3222]",
+          "cap_rate": "0.5156",
+          "status": "revert"
+        },
+        {
+          "trial_id": "cand5_entity_resid",
+          "git_diff_hash": "d6e31912146cf755",
+          "init_ckpt": "runs/cand5_entity_resid/init.pt:65ebc28982c1",
+          "end_ckpt": "runs/cand5_entity_resid/final.pt:333a8997094a",
+          "seed": "101",
+          "updates": "272",
+          "learner_decisions": "1114112",
+          "completed_games": "9590",
+          "train_sec": "95.18",
+          "eval_sec": "5.52",
+          "wr_random": "0.1016",
+          "wr_greedy": "0.2012",
+          "paired_delta_vs_base": "-0.3887",
+          "ci_95": "[-0.4514,-0.3259]",
+          "cap_rate": "0.5332",
+          "status": "revert"
+        },
+        {
+          "trial_id": "r2_t1_anneal_240s",
+          "git_diff_hash": "7232111f412054de",
+          "init_ckpt": "runs/r2_t1_anneal_240s/init.pt:d74530e221cd",
+          "end_ckpt": "runs/r2_t1_anneal_240s/final.pt:d125d4fdb77c",
+          "seed": "101",
+          "updates": "1221",
+          "learner_decisions": "5001216",
+          "completed_games": "161129",
+          "train_sec": "240.80",
+          "eval_sec": "1.97",
+          "wr_random": "0.9922",
+          "wr_greedy": "0.7285",
+          "paired_delta_vs_base": "+0.1387",
+          "ci_95": "[+0.0803,+0.1970]",
+          "cap_rate": "0.0000",
+          "status": "keep"
+        },
+        {
+          "trial_id": "r2_t2_gem_heads",
+          "git_diff_hash": "587022805cb986af",
+          "init_ckpt": "runs/r2_t2_gem_heads/init.pt:df982028ff10",
+          "end_ckpt": "runs/r2_t2_gem_heads/final.pt:61584e917c9d",
+          "seed": "101",
+          "updates": "1112",
+          "learner_decisions": "4554752",
+          "completed_games": "143459",
+          "train_sec": "242.68",
+          "eval_sec": "2.27",
+          "wr_random": "0.9980",
+          "wr_greedy": "0.9209",
+          "paired_delta_vs_base": "+0.1924",
+          "ci_95": "[+0.1471,+0.2377]",
+          "cap_rate": "0.0020",
+          "status": "keep"
+        },
+        {
+          "trial_id": "r2_t3_ent_anneal",
+          "git_diff_hash": "f42bb4991f7229ca",
+          "init_ckpt": "runs/r2_t3_ent_anneal/init.pt:df982028ff10",
+          "end_ckpt": "runs/r2_t3_ent_anneal/final.pt:11c2545f39b8",
+          "seed": "101",
+          "updates": "611",
+          "learner_decisions": "5005312",
+          "completed_games": "156893",
+          "train_sec": "226.67",
+          "eval_sec": "1.87",
+          "wr_random": "0.9961",
+          "wr_greedy": "0.8613",
+          "paired_delta_vs_base": "-0.0596",
+          "ci_95": "[-0.0975,-0.0217]",
+          "cap_rate": "0.0000",
+          "status": "revert"
+        },
+        {
+          "trial_id": "r2_t4_noble_self_attn",
+          "git_diff_hash": "b6658cf898728276",
+          "init_ckpt": "runs/r2_t4_noble_self_attn/init.pt:c0e4d74afc20",
+          "end_ckpt": "runs/r2_t4_noble_self_attn/final.pt:45606b74be46",
+          "seed": "101",
+          "updates": "784",
+          "learner_decisions": "3211264",
+          "completed_games": "101128",
+          "train_sec": "242.81",
+          "eval_sec": "1.97",
+          "wr_random": "1.0000",
+          "wr_greedy": "0.9238",
+          "paired_delta_vs_base": "+0.0029",
+          "ci_95": "[-0.0271,+0.0329]",
+          "cap_rate": "0.0000",
+          "status": "revert"
+        },
+        {
+          "trial_id": "r2_final_600s",
+          "git_diff_hash": "da5ab5be2febb995",
+          "init_ckpt": "runs/r2_final_600s/init.pt:df982028ff10",
+          "end_ckpt": "runs/r2_final_600s/final.pt:a3e32c113cdf",
+          "seed": "101",
+          "updates": "2712",
+          "learner_decisions": "11108352",
+          "completed_games": "353825",
+          "train_sec": "603.01",
+          "eval_sec": "1.77",
+          "wr_random": "0.9980",
+          "wr_greedy": "0.9746",
+          "paired_delta_vs_base": "+0.0537",
+          "ci_95": "[+0.0249,+0.0825]",
+          "cap_rate": "0.0000",
+          "status": "keep"
+        }
+      ]
+    },
+    "exit_flywheel_summary": {
+      "generations": 10,
+      "total_puct_games": 52000,
+      "total_positions": 3201798,
+      "source_path": "exit_results.tsv",
+      "rows": [
+        {
+          "gen": "G01",
+          "ckpt": "runs/exit_flywheel/ckpts/gen_001.pt",
+          "ckpt_sha": "4475ad266d2d",
+          "puct_sims": "64",
+          "games_gen": "8000",
+          "positions_gen": "493126",
+          "buffer_positions": "493126",
+          "gen_sec": "307.3",
+          "train_sec": "28.2",
+          "policy_loss": "1.3518",
+          "value_loss": "0.1783",
+          "dev_wr_vs_champ": "0.6094",
+          "dev_wr_vs_r3": "0.6094",
+          "dev_wr_mcts256": "0.7109",
+          "dev_puct64_vs_champ": "0.6719",
+          "cap_rate": "0.0000",
+          "promoted": "yes"
+        },
+        {
+          "gen": "G02",
+          "ckpt": "runs/exit_flywheel/ckpts/gen_002.pt",
+          "ckpt_sha": "21e362649b42",
+          "puct_sims": "64",
+          "games_gen": "8000",
+          "positions_gen": "498072",
+          "buffer_positions": "800000",
+          "gen_sec": "303.3",
+          "train_sec": "44.6",
+          "policy_loss": "1.4115",
+          "value_loss": "0.1654",
+          "dev_wr_vs_champ": "0.4941",
+          "dev_wr_vs_r3": "0.5410",
+          "dev_wr_mcts256": "0.7188",
+          "dev_puct64_vs_champ": "0.5117",
+          "cap_rate": "0.0000",
+          "promoted": "no"
+        },
+        {
+          "gen": "G03",
+          "ckpt": "runs/exit_flywheel/ckpts/gen_003.pt",
+          "ckpt_sha": "7683145de109",
+          "puct_sims": "64",
+          "games_gen": "8000",
+          "positions_gen": "497791",
+          "buffer_positions": "800000",
+          "gen_sec": "296.6",
+          "train_sec": "47.7",
+          "policy_loss": "1.4576",
+          "value_loss": "0.1625",
+          "dev_wr_vs_champ": "0.4844",
+          "dev_wr_vs_r3": "0.5449",
+          "dev_wr_mcts256": "0.7422",
+          "dev_puct64_vs_champ": "NA",
+          "cap_rate": "0.0000",
+          "promoted": "no"
+        },
+        {
+          "gen": "G04",
+          "ckpt": "runs/exit_flywheel/ckpts/gen_004.pt",
+          "ckpt_sha": "900e77602ffc",
+          "puct_sims": "96",
+          "games_gen": "8000",
+          "positions_gen": "497113",
+          "buffer_positions": "800000",
+          "gen_sec": "440.2",
+          "train_sec": "46.1",
+          "policy_loss": "1.4719",
+          "value_loss": "0.1668",
+          "dev_wr_vs_champ": "0.4707",
+          "dev_wr_vs_r3": "0.5391",
+          "dev_wr_mcts256": "0.7344",
+          "dev_puct64_vs_champ": "0.5547",
+          "cap_rate": "0.0000",
+          "promoted": "no"
+        },
+        {
+          "gen": "G05",
+          "ckpt": "runs/exit_flywheel/ckpts/gen_005.pt",
+          "ckpt_sha": "4a556e8c1585",
+          "puct_sims": "96",
+          "games_gen": "0",
+          "positions_gen": "0",
+          "buffer_positions": "800000",
+          "gen_sec": "0.0",
+          "train_sec": "544.7",
+          "policy_loss": "1.4533",
+          "value_loss": "0.1495",
+          "dev_wr_vs_champ": "0.5820",
+          "dev_wr_vs_r3": "0.6230",
+          "dev_wr_mcts256": "0.7500",
+          "dev_puct64_vs_champ": "0.6055",
+          "cap_rate": "0.0000",
+          "promoted": "yes"
+        },
+        {
+          "gen": "G06",
+          "ckpt": "runs/exit_flywheel/ckpts/gen_006.pt",
+          "ckpt_sha": "d2aa1cf63564",
+          "puct_sims": "96",
+          "games_gen": "4000",
+          "positions_gen": "244918",
+          "buffer_positions": "800000",
+          "gen_sec": "1135.7",
+          "train_sec": "280.2",
+          "policy_loss": "1.3747",
+          "value_loss": "0.1584",
+          "dev_wr_vs_champ": "0.5215",
+          "dev_wr_vs_r3": "0.6602",
+          "dev_wr_mcts256": "0.8398",
+          "dev_puct64_vs_champ": "0.4648",
+          "cap_rate": "0.0000",
+          "promoted": "yes"
+        },
+        {
+          "gen": "G07",
+          "ckpt": "runs/exit_flywheel/ckpts/gen_007.pt",
+          "ckpt_sha": "f84b3c59a1e2",
+          "puct_sims": "96",
+          "games_gen": "4000",
+          "positions_gen": "243573",
+          "buffer_positions": "800000",
+          "gen_sec": "818.0",
+          "train_sec": "281.6",
+          "policy_loss": "1.2666",
+          "value_loss": "0.1669",
+          "dev_wr_vs_champ": "0.5098",
+          "dev_wr_vs_r3": "0.6348",
+          "dev_wr_mcts256": "0.8438",
+          "dev_puct64_vs_champ": "0.5742",
+          "cap_rate": "0.0000",
+          "promoted": "yes"
+        },
+        {
+          "gen": "G08",
+          "ckpt": "runs/exit_flywheel/ckpts/gen_008.pt",
+          "ckpt_sha": "0c212ca5c271",
+          "puct_sims": "96",
+          "games_gen": "4000",
+          "positions_gen": "242915",
+          "buffer_positions": "731406",
+          "gen_sec": "710.9",
+          "train_sec": "267.6",
+          "policy_loss": "1.0896",
+          "value_loss": "0.1797",
+          "dev_wr_vs_champ": "0.5332",
+          "dev_wr_vs_r3": "0.6699",
+          "dev_wr_mcts256": "0.8359",
+          "dev_puct64_vs_champ": "0.5273",
+          "cap_rate": "0.0000",
+          "promoted": "yes"
+        },
+        {
+          "gen": "G09",
+          "ckpt": "runs/exit_flywheel/ckpts/gen_009.pt",
+          "ckpt_sha": "db8b801fcde9",
+          "puct_sims": "128",
+          "games_gen": "4000",
+          "positions_gen": "242250",
+          "buffer_positions": "728738",
+          "gen_sec": "945.1",
+          "train_sec": "290.9",
+          "policy_loss": "1.0280",
+          "value_loss": "0.1824",
+          "dev_wr_vs_champ": "0.5293",
+          "dev_wr_vs_r3": "0.7090",
+          "dev_wr_mcts256": "0.8438",
+          "dev_puct64_vs_champ": "0.4922",
+          "cap_rate": "0.0000",
+          "promoted": "yes"
+        },
+        {
+          "gen": "G10",
+          "ckpt": "runs/exit_flywheel/ckpts/gen_010.pt",
+          "ckpt_sha": "73eb03fedd61",
+          "puct_sims": "128",
+          "games_gen": "4000",
+          "positions_gen": "242040",
+          "buffer_positions": "727205",
+          "gen_sec": "948.5",
+          "train_sec": "254.0",
+          "policy_loss": "0.9733",
+          "value_loss": "0.1851",
+          "dev_wr_vs_champ": "0.5430",
+          "dev_wr_vs_r3": "0.7188",
+          "dev_wr_mcts256": "0.8594",
+          "dev_puct64_vs_champ": "0.4805",
+          "cap_rate": "0.0000",
+          "promoted": "yes"
+        }
+      ]
+    },
+    "video_archetype_bots_2048deals_4096games": {
+      "noble_vs_greedy": {
+        "winrate": 0.5447,
+        "ci_95": [
+          0.5298,
+          0.5596
+        ]
+      },
+      "midrow_vs_greedy": {
+        "winrate": 0.4714,
+        "ci_95": [
+          0.4559,
+          0.4869
+        ]
+      },
+      "toprow_vs_greedy": {
+        "winrate": 0.5188,
+        "ci_95": [
+          0.5032,
+          0.5344
+        ]
+      },
+      "noble_vs_midrow": {
+        "winrate": 0.5691,
+        "ci_95": [
+          0.5536,
+          0.5846
+        ]
+      },
+      "r2_final_vs_noble_256d": {
+        "winrate": 0.9844,
+        "ci_95": [
+          0.9737,
+          0.9951
+        ]
+      },
+      "r2_final_vs_midrow_256d": {
+        "winrate": 0.9785,
+        "ci_95": [
+          0.9661,
+          0.991
+        ]
+      },
+      "r2_final_vs_toprow_256d": {
+        "winrate": 0.9629,
+        "ci_95": [
+          0.9451,
+          0.9807
+        ]
+      },
+      "noble_bot_vs_mcts256_64d": {
+        "winrate": 0.1641,
+        "cards_total": 17.72,
+        "cards_t1": 14.88,
+        "nobles_per_game": 1.2,
+        "reserve_face_pct": 0.1
+      }
+    },
+    "holdout_progression": {
+      "base_s1_vs_random": {
+        "opponent": "random",
+        "mcts_sims": null,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 512,
+        "num_games": 1024,
+        "winrate": 0.103027,
+        "ci_95": [
+          0.082082,
+          0.123973
+        ],
+        "ci_95_half": 0.020945,
+        "seat0": 0.112305,
+        "seat1": 0.09375,
+        "cap_rate": 0.436523,
+        "source_path": "runs/holdout_base_s1.json"
+      },
+      "base_s1_vs_greedy": {
+        "opponent": "greedy",
+        "mcts_sims": null,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 512,
+        "num_games": 1024,
+        "winrate": 0.237793,
+        "ci_95": [
+          0.206992,
+          0.268594
+        ],
+        "ci_95_half": 0.030801,
+        "seat0": 0.251953,
+        "seat1": 0.223633,
+        "cap_rate": 0.59668,
+        "source_path": "runs/holdout_base_s1.json"
+      },
+      "r1_vs_greedy": {
+        "opponent": "greedy",
+        "mcts_sims": null,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 512,
+        "num_games": 1024,
+        "winrate": 0.607422,
+        "ci_95": [
+          0.575802,
+          0.639042
+        ],
+        "ci_95_half": 0.03162,
+        "seat0": 0.560547,
+        "seat1": 0.654297,
+        "cap_rate": 0.0,
+        "source_path": "runs/holdout_verdict.json",
+        "paired_delta_vs_baseline": {
+          "delta": 0.369629,
+          "ci_95": [
+            0.324597,
+            0.41466
+          ],
+          "ci_95_half": 0.045031
+        }
+      },
+      "r2_vs_random": {
+        "opponent": "random",
+        "mcts_sims": null,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 512,
+        "num_games": 1024,
+        "winrate": 1.0,
+        "ci_95": [
+          1.0,
+          1.0
+        ],
+        "ci_95_half": 0.0,
+        "seat0": 1.0,
+        "seat1": 1.0,
+        "cap_rate": 0.0,
+        "source_path": "runs/holdout_r2_vs_base.json",
+        "paired_delta_vs_baseline": {
+          "delta": 0.896973,
+          "ci_95": [
+            0.876028,
+            0.917917
+          ],
+          "ci_95_half": 0.020945
+        }
+      },
+      "r2_vs_greedy": {
+        "opponent": "greedy",
+        "mcts_sims": null,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 512,
+        "num_games": 1024,
+        "winrate": 0.980469,
+        "ci_95": [
+          0.971643,
+          0.989294
+        ],
+        "ci_95_half": 0.008826,
+        "seat0": 0.978516,
+        "seat1": 0.982422,
+        "cap_rate": 0.0,
+        "source_path": "runs/holdout_r2_vs_base.json",
+        "paired_delta_vs_baseline": {
+          "delta": 0.742676,
+          "ci_95": [
+            0.71081,
+            0.774542
+          ],
+          "ci_95_half": 0.031866
+        }
+      },
+      "r2_vs_mcts64": {
+        "opponent": "mcts",
+        "mcts_sims": 64,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 256,
+        "num_games": 512,
+        "winrate": 0.785156,
+        "ci_95": [
+          0.746659,
+          0.823653
+        ],
+        "ci_95_half": 0.038497,
+        "seat0": 0.785156,
+        "seat1": 0.785156,
+        "cap_rate": 0.0,
+        "source_path": "runs/holdout_mcts_r2_vs_base.json",
+        "paired_delta_vs_baseline": {
+          "delta": 0.773438,
+          "ci_95": [
+            0.734053,
+            0.812822
+          ],
+          "ci_95_half": 0.039385
+        }
+      },
+      "r3_vs_r2": {
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 512,
+        "num_games": 1024,
+        "puct_sims_a": 0,
+        "puct_sims_b": 0,
+        "winrate": 0.803223,
+        "ci_95": [
+          0.778691,
+          0.827754
+        ],
+        "ci_95_half": 0.024532,
+        "seat0": 0.797852,
+        "seat1": 0.808594,
+        "cap_rate": 0.0,
+        "source_path": "runs/holdout_r3_vs_r2.json"
+      },
+      "r3_vs_greedy": {
+        "opponent": "greedy",
+        "mcts_sims": null,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 256,
+        "num_games": 512,
+        "winrate": 0.898438,
+        "ci_95": [
+          0.872583,
+          0.924292
+        ],
+        "ci_95_half": 0.025855,
+        "seat0": 0.882812,
+        "seat1": 0.914062,
+        "cap_rate": 0.0,
+        "source_path": "runs/holdout_r3_heuristics.json"
+      },
+      "r3_vs_noble": {
+        "opponent": "noble",
+        "mcts_sims": null,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 256,
+        "num_games": 512,
+        "winrate": 0.910156,
+        "ci_95": [
+          0.884791,
+          0.935522
+        ],
+        "ci_95_half": 0.025366,
+        "seat0": 0.898438,
+        "seat1": 0.921875,
+        "cap_rate": 0.0,
+        "source_path": "runs/holdout_r3_heuristics.json"
+      },
+      "r3_vs_mcts64": {
+        "opponent": "mcts",
+        "mcts_sims": 64,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 256,
+        "num_games": 512,
+        "winrate": 0.816406,
+        "ci_95": [
+          0.782643,
+          0.850169
+        ],
+        "ci_95_half": 0.033763,
+        "seat0": 0.757812,
+        "seat1": 0.875,
+        "cap_rate": 0.0,
+        "source_path": "runs/holdout_r3_mcts64.json",
+        "paired_delta_vs_baseline": {
+          "delta": 0.03125,
+          "ci_95": [
+            -0.019199,
+            0.081699
+          ],
+          "ci_95_half": 0.050449
+        }
+      },
+      "r3_vs_mcts256": {
+        "opponent": "mcts",
+        "mcts_sims": 256,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 64,
+        "num_games": 128,
+        "winrate": 0.746094,
+        "ci_95": [
+          0.670886,
+          0.821301
+        ],
+        "ci_95_half": 0.075208,
+        "seat0": 0.757812,
+        "seat1": 0.734375,
+        "cap_rate": 0.0,
+        "source_path": "runs/holdout_r3_mcts256.json",
+        "paired_delta_vs_baseline": {
+          "delta": 0.109375,
+          "ci_95": [
+            -0.004494,
+            0.223244
+          ],
+          "ci_95_half": 0.113869
+        }
+      },
+      "r3_vs_mcts512": {
+        "opponent": "mcts",
+        "mcts_sims": 512,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 64,
+        "num_games": 128,
+        "winrate": 0.617188,
+        "ci_95": [
+          0.522696,
+          0.711679
+        ],
+        "ci_95_half": 0.094491,
+        "seat0": 0.578125,
+        "seat1": 0.65625,
+        "cap_rate": 0.0,
+        "source_path": "runs/holdout_r3_mcts512.json",
+        "paired_delta_vs_baseline": {
+          "delta": 0.066406,
+          "ci_95": [
+            -0.049211,
+            0.182023
+          ],
+          "ci_95_half": 0.115617
+        }
+      },
+      "r3_puct128_vs_r3_raw": {
+        "opponent": "policy",
+        "mcts_sims": null,
+        "puct_sims": 128,
+        "puct_sims_b": 0,
+        "c_puct": 1.5,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 128,
+        "num_games": 256,
+        "winrate": 0.777344,
+        "ci_95": [
+          0.729271,
+          0.825416
+        ],
+        "ci_95_half": 0.048072,
+        "seat0": 0.761719,
+        "seat1": 0.792969,
+        "cap_rate": 0.0,
+        "games_per_sec": 15.41,
+        "source_path": "runs/holdout_puct_vs_r3raw.json"
+      },
+      "r3_puct128_vs_mcts256": {
+        "opponent": "mcts",
+        "mcts_sims": 256,
+        "puct_sims": 128,
+        "puct_sims_b": null,
+        "c_puct": 1.5,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 64,
+        "num_games": 128,
+        "winrate": 0.871094,
+        "ci_95": [
+          0.815457,
+          0.926731
+        ],
+        "ci_95_half": 0.055637,
+        "seat0": 0.875,
+        "seat1": 0.867188,
+        "cap_rate": 0.0,
+        "games_per_sec": 17.21,
+        "source_path": "runs/holdout_puct_vs_mcts256.json",
+        "paired_delta_vs_baseline": {
+          "delta": 0.125,
+          "ci_95": [
+            0.041176,
+            0.208824
+          ],
+          "ci_95_half": 0.083824
+        }
+      },
+      "r3_puct128_vs_mcts512": {
+        "opponent": "mcts",
+        "mcts_sims": 512,
+        "puct_sims": 128,
+        "puct_sims_b": null,
+        "c_puct": 1.5,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 64,
+        "num_games": 128,
+        "winrate": 0.84375,
+        "ci_95": [
+          0.778728,
+          0.908772
+        ],
+        "ci_95_half": 0.065022,
+        "seat0": 0.875,
+        "seat1": 0.8125,
+        "cap_rate": 0.0,
+        "games_per_sec": 12.85,
+        "source_path": "runs/holdout_puct_vs_mcts512.json",
+        "paired_delta_vs_baseline": {
+          "delta": 0.226562,
+          "ci_95": [
+            0.131602,
+            0.321523
+          ],
+          "ci_95_half": 0.094961
+        }
+      },
+      "r3_puct128_vs_mcts1024": {
+        "opponent": "mcts",
+        "mcts_sims": 1024,
+        "puct_sims": 128,
+        "puct_sims_b": null,
+        "c_puct": 1.5,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 64,
+        "num_games": 128,
+        "winrate": 0.824219,
+        "ci_95": [
+          0.759953,
+          0.888485
+        ],
+        "ci_95_half": 0.064266,
+        "seat0": 0.773438,
+        "seat1": 0.875,
+        "cap_rate": 0.0,
+        "games_per_sec": 8.67,
+        "source_path": "runs/holdout_puct_vs_mcts1024.json"
+      },
+      "r4_raw_vs_r3_raw": {
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 512,
+        "num_games": 1024,
+        "puct_sims_a": 0,
+        "puct_sims_b": 0,
+        "winrate": 0.740234,
+        "ci_95": [
+          0.713562,
+          0.766906
+        ],
+        "ci_95_half": 0.026672,
+        "seat0": 0.746094,
+        "seat1": 0.734375,
+        "cap_rate": 0.0,
+        "source_path": "runs/holdout_r4_vs_r3_raw.json"
+      },
+      "r4_raw_vs_greedy": {
+        "opponent": "greedy",
+        "mcts_sims": null,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 256,
+        "num_games": 512,
+        "winrate": 0.953125,
+        "ci_95": [
+          0.933661,
+          0.972589
+        ],
+        "ci_95_half": 0.019464,
+        "seat0": 0.941406,
+        "seat1": 0.964844,
+        "cap_rate": 0.0,
+        "source_path": "runs/holdout_r4_heuristics.json"
+      },
+      "r4_raw_vs_noble": {
+        "opponent": "noble",
+        "mcts_sims": null,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 256,
+        "num_games": 512,
+        "winrate": 0.951172,
+        "ci_95": [
+          0.929969,
+          0.972375
+        ],
+        "ci_95_half": 0.021203,
+        "seat0": 0.949219,
+        "seat1": 0.953125,
+        "cap_rate": 0.0,
+        "source_path": "runs/holdout_r4_heuristics.json"
+      },
+      "r4_raw_vs_mcts256": {
+        "opponent": "mcts",
+        "mcts_sims": 256,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 64,
+        "num_games": 128,
+        "winrate": 0.878906,
+        "ci_95": [
+          0.822208,
+          0.935605
+        ],
+        "ci_95_half": 0.056698,
+        "seat0": 0.90625,
+        "seat1": 0.851562,
+        "cap_rate": 0.0,
+        "source_path": "runs/holdout_r4_raw_mcts256.json",
+        "paired_delta_vs_baseline": {
+          "delta": 0.132812,
+          "ci_95": [
+            0.044176,
+            0.221449
+          ],
+          "ci_95_half": 0.088636
+        }
+      },
+      "r4_raw_vs_mcts512": {
+        "opponent": "mcts",
+        "mcts_sims": 512,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 64,
+        "num_games": 128,
+        "winrate": 0.835938,
+        "ci_95": [
+          0.77026,
+          0.901615
+        ],
+        "ci_95_half": 0.065678,
+        "seat0": 0.875,
+        "seat1": 0.796875,
+        "cap_rate": 0.0,
+        "source_path": "runs/holdout_r4_raw_mcts512.json",
+        "paired_delta_vs_baseline": {
+          "delta": 0.21875,
+          "ci_95": [
+            0.095525,
+            0.341975
+          ],
+          "ci_95_half": 0.123225
+        }
+      },
+      "r4_raw_vs_mcts1024": {
+        "opponent": "mcts",
+        "mcts_sims": 1024,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 64,
+        "num_games": 128,
+        "winrate": 0.851562,
+        "ci_95": [
+          0.787259,
+          0.915866
+        ],
+        "ci_95_half": 0.064303,
+        "seat0": 0.859375,
+        "seat1": 0.84375,
+        "cap_rate": 0.0,
+        "source_path": "runs/holdout_r4_raw_mcts1024.json"
+      },
+      "r4_puct128_vs_r3_puct128": {
+        "opponent": "policy",
+        "mcts_sims": null,
+        "puct_sims": 128,
+        "puct_sims_b": 128,
+        "c_puct": 1.5,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 128,
+        "num_games": 256,
+        "winrate": 0.792969,
+        "ci_95": [
+          0.744935,
+          0.841003
+        ],
+        "ci_95_half": 0.048034,
+        "seat0": 0.789062,
+        "seat1": 0.796875,
+        "cap_rate": 0.0,
+        "games_per_sec": 4.3,
+        "source_path": "runs/holdout_r4_puct_vs_r3_puct.json"
+      },
+      "r4_puct128_vs_mcts512": {
+        "opponent": "mcts",
+        "mcts_sims": 512,
+        "puct_sims": 128,
+        "puct_sims_b": null,
+        "c_puct": 1.5,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 64,
+        "num_games": 128,
+        "winrate": 0.914062,
+        "ci_95": [
+          0.867482,
+          0.960643
+        ],
+        "ci_95_half": 0.04658,
+        "seat0": 0.90625,
+        "seat1": 0.921875,
+        "cap_rate": 0.0,
+        "games_per_sec": 5.03,
+        "source_path": "runs/holdout_r4_puct_mcts512.json",
+        "paired_delta_vs_baseline": {
+          "delta": 0.070312,
+          "ci_95": [
+            -0.010964,
+            0.151589
+          ],
+          "ci_95_half": 0.081277
+        }
+      },
+      "r4_puct128_vs_mcts1024": {
+        "opponent": "mcts",
+        "mcts_sims": 1024,
+        "puct_sims": 128,
+        "puct_sims_b": null,
+        "c_puct": 1.5,
+        "split": "holdout",
+        "seed_base": 1000000,
+        "num_deals": 64,
+        "num_games": 128,
+        "winrate": 0.945312,
+        "ci_95": [
+          0.906778,
+          0.983847
+        ],
+        "ci_95_half": 0.038535,
+        "seat0": 0.96875,
+        "seat1": 0.921875,
+        "cap_rate": 0.0,
+        "games_per_sec": 3.62,
+        "source_path": "runs/holdout_r4_puct_mcts1024.json",
+        "paired_delta_vs_baseline": {
+          "delta": 0.121094,
+          "ci_95": [
+            0.047894,
+            0.194294
+          ],
+          "ci_95_half": 0.0732
+        }
+      }
+    },
+    "play_style_telemetry_64deals_128games_vs_mcts256": {
+      "r2_final_600s": {
+        "wr": 0.6367,
+        "win_rounds": 29.1,
+        "cards": 13.51,
+        "t1": 8.1,
+        "t2": 4.05,
+        "t3": 1.36,
+        "nobles_pct": 32.8,
+        "res_face_pct": 13.2,
+        "discard_pct": 2.0,
+        "win_buy_res_pct": 2
+      },
+      "r3_selfplay_raw": {
+        "wr": 0.7461,
+        "win_rounds": 27.4,
+        "cards": 9.86,
+        "t1": 4.27,
+        "t2": 4.36,
+        "t3": 1.23,
+        "nobles_pct": 6.2,
+        "res_face_pct": 16.0,
+        "discard_pct": 11.8,
+        "win_buy_res_pct": 46
+      },
+      "r3_puct128": {
+        "wr": 0.8711,
+        "win_rounds": 27.4,
+        "cards": 9.84,
+        "t1": 4.01,
+        "t2": 4.45,
+        "t3": 1.38,
+        "nobles_pct": 9.4,
+        "res_face_pct": 17.6,
+        "discard_pct": 8.6,
+        "win_buy_res_pct": 49
+      }
+    }
+  },
+  "negative_results_what_did_not_help": [
+    "Pure-terminal sparse reward with gamma=0.995 vs GreedyBot caused stalling to the 100-round cap (55\u201360% cap rate in base_s1/base_s2; fixed by non-terminal progress shaping + -0.002 step cost in Round 1/2, then dropped cleanly to 0.0 shaping in Round 3 self-play).",
+    "Doubling batch size (4096->8192 across 128 lanes) in fixed 240s CPU wall-clock budget halved PPO update count and regressed dev WR (-5.96pp in r2_t3_ent_anneal).",
+    "Adding heavier cross-card self-attention during 240s CPU PPO slowed updates ~30% with no significant dev gain (+0.29pp n.s. in r2_t4_noble_self_attn).",
+    "181K-param entity net hit a policy-distillation capacity ceiling during ExIt Wave 1 (G02..G04 policy cross-entropy rose 1.35->1.47); upgrading mid-flywheel to a 1.12M-param 2-layer 4-head Entity-Attention + Residual net broke the plateau immediately.",
+    "Pure self-play (R3) traded 7.4\u20138.2pp against 1-ply heuristics (GreedyBot 98.05%->89.84%, NobleBot 98.44%->91.02%) while jumping +30pp above parity vs R2 and +11pp vs MCTS(256); AlphaZero ExIt (R4) recovered heuristics back to 94\u201396% while climbing further against MCTS(1024)."
+  ],
+  "limitations": [
+    "100-round (200 half-turn) safety turn cap is enforced beyond publisher rules; 0 of 3,584 Official G10 benchmark holdout games hit it.",
+    "Benchmark holdout seeds 1_000_000..1_000_255 were evaluated for Official G03 before commissioning G04..G10 (all G04..G10 training & promotion gated strictly on dev 100_000.., never holdout).",
+    "All training and evaluation ran 100% on CPU (AMD Ryzen AI Max+ 395, 8 PyTorch threads); GPU acceleration was not available on host.",
+    "Evaluated strictly on 2-player Splendor; 3-player and 4-player dynamics (where @PerfectPlaySim noted different tier tradeoffs) are out of scope."
+  ]
+}
